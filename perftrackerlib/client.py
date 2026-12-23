@@ -18,6 +18,7 @@ import shlex
 import subprocess
 import bz2
 import random
+import time
 import citizenshell
 import ast
 from math import sqrt
@@ -25,6 +26,7 @@ from dateutil import parser
 
 from optparse import OptionParser, OptionGroup
 
+from perftrackerlib import heartbeat as pt_heartbeat
 from perftrackerlib.helpers.tee import Tee
 from perftrackerlib.helpers.decorators import cached_property
 from perftrackerlib.helpers.ptshell import ptShell, ptShellFromFile
@@ -549,7 +551,7 @@ class ptSuite:
                  product_name=None, product_ver=None, regression_name=None,
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
-                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None):
+                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
         suite_name - suite name to filter/search: 'disk tests'
@@ -557,6 +559,7 @@ class ptSuite:
         append     - set to True to append data to existing job data with given uuid
         begin      - time when job started (must have the datetime.datetime type)
         end        - time when job ended (must have the datetime.datetime type)
+        heartbeat  - report to the server that the job is running, its progress and how it has ended, see start()
         """
 
         self._seq_num = 0
@@ -595,12 +598,113 @@ class ptSuite:
         self._stdout_artifact = None
         self._stderr_artifact = None
 
+        self._heartbeat_enabled = heartbeat
+        self._heartbeat = None
+        self._uploaded = False
+        self._progress = None  # (done, total, eta_sec) from setProgress()
+        self._pace_begin = None  # (time, done) when the work has started
+        self._pace_last = None  # (time, done) of the last change
+
         self.validate()
 
     def validate(self):
         assert type(self.begin) is datetime.datetime
         assert type(self.end) is datetime.datetime
         assert self.links is None or type(self.links) is dict
+
+    def __getstate__(self):
+        # The job belongs to this process, a copy of the suite in another one doesn't report
+        state = self.__dict__.copy()
+        state['_heartbeat'] = None
+        state['_heartbeat_enabled'] = False
+        return state
+
+    def start(self):
+        """
+        Starts reporting to the server that the job is running. The job appears on the server at once.
+
+        handleOptions() and upload() call it, so call it only if your suite doesn't use handleOptions(), and its first
+        upload() is not in the very beginning.
+        """
+        if self._heartbeat or not self._heartbeat_enabled or self._save_to_file or not self.project_name:
+            return
+        if not self.project_id:
+            self.validateProjectName()
+        self._heartbeat = pt_heartbeat.ptHeartbeat(self)
+        self._heartbeat.start()
+
+    def setProgress(self, done, total, eta_sec=None):
+        """
+        done    - completed amount of work in any units: tests, rounds, bytes
+        total   - total amount of work in the same units
+        eta_sec - remaining time (sec), by default it is estimated from the average speed
+
+        Without this method the progress is the number of the completed tests, if the suite adds all of its tests in
+        advance with the NOTTESTED status.
+        """
+        self._progress = (float(done), float(total), eta_sec)
+        self._updatePace(float(done))
+
+    def complete(self):
+        """The job has done its work. Not needed if the process exits after that"""
+        self._finish(pt_heartbeat.COMPLETED)
+
+    def abort(self, reason=''):
+        """The job can't go on. Not needed after an unhandled exception, but it is if you exit with sys.exit()"""
+        self._finish(pt_heartbeat.ABORTED, reason)
+
+    def cancel(self, reason=''):
+        """The user has stopped the job. Not needed after Ctrl+C, SIGTERM or SIGHUP"""
+        self._finish(pt_heartbeat.CANCELLED, reason)
+
+    def _finish(self, status, reason=''):
+        self.start()
+        if self._heartbeat:
+            self._heartbeat.finish(status, str(reason))
+
+    def _updatePace(self, done):
+        now = time.monotonic()
+        if self._pace_begin is None:
+            self._pace_begin = (now, done)
+        if self._pace_last is None or self._pace_last[1] != done:
+            self._pace_last = (now, done)
+
+    def _getProgress(self):
+        """Returns (done, total, eta_sec), all of them are None if the progress is unknown"""
+        eta_sec = None
+        if self._progress:
+            done, total, eta_sec = self._progress
+        else:
+            tests = list(self.tests)
+            done = float(sum(1 for t in tests if t.status not in ('NOTTESTED', 'INPROGRESS')))
+            total = float(len(tests))
+            if self._pace_begin is None and not any(t.status == 'NOTTESTED' for t in tests):
+                return None, None, None  # the suite adds its tests when it runs them, so the total is unknown
+            self._updatePace(done)
+
+        begin, last = self._pace_begin, self._pace_last
+        if eta_sec is None and last[1] > begin[1]:
+            # Until the next change the estimated end stays the same, so the remaining time goes down
+            sec_per_unit = (last[0] - begin[0]) / (last[1] - begin[1])
+            eta_sec = max(0, (total - last[1]) * sec_per_unit - (time.monotonic() - last[0]))
+        return done, total, eta_sec
+
+    def _heartbeatRequest(self):
+        """Returns the url and the json for ptHeartbeat"""
+        done, total, eta_sec = self._getProgress()
+        begin = self.begin if self.begin.tzinfo else self.begin.astimezone()
+        return "%s/%d/job/%s/heartbeat" % (self.pt_server.api_url, self.project_id, self.uuid), {
+            'title': self.job_title,
+            'cmdline': self.cmdline,
+            'suite_name': self.suite_name,
+            'suite_ver': self.suite_ver,
+            'product_name': self.product_name,
+            'product_ver': self.product_ver,
+            'begin': begin.isoformat(),
+            'progress_done': done,
+            'progress_total': total,
+            'eta': eta_sec,
+        }
 
     def addNode(self, node):
         assert isinstance(node, ptEnvNode)
@@ -739,6 +843,8 @@ class ptSuite:
                 logging.info("saving json data to %s" % self._save_to_file)
             return True
 
+        self.start()
+
         json_data = self.toJson()
 
         logging.debug("posting data to %s:\n%s" % ('/%d/job/' % self.project_id, json_prettified))
@@ -749,6 +855,7 @@ class ptSuite:
             logging.error("job json upload failed, status %d, %s" % (response.status_code, response.text))
             raise ptRuntimeException("Suite run results upload failed, status %d:\n%s" %
                                      (response.status_code, response.text))
+        self._uploaded = True
         logging.info("status %d - job json uploaded, %s" % (response.status_code, response.text))
         return True
 
@@ -778,6 +885,8 @@ class ptSuite:
                      help="Upload stdout & stderr to perftracker and attach to the job")
         g.add_option("--pt-log-ttl", type="int", default=180,
                      help="stdout & stderr logs time to live (days), default %default")
+        g.add_option("--pt-no-heartbeat", action="store_true",
+                     help="Do not report to perftracker that the job is running, its progress and how it has ended")
         option_parser.add_option_group(g)
 
     def handleOptions(self, options):
@@ -820,10 +929,15 @@ class ptSuite:
             self._stderr_artifact = ptArtifact(self.pt_server, filename="stderr.txt", inline=True,
                                                compression=True, ttl_days=options.pt_log_ttl,
                                                linked_uuids=[self.uuid])
+        if _exists(options, 'pt_no_heartbeat'):
+            self._heartbeat_enabled = False
 
         self.validateProjectName()
+        self.start()
 
     def fini(self):
+        if self._heartbeat:
+            self._heartbeat.finish(suite=self)
         if self._stdout_artifact and os.path.getsize(self._stdout_filename):
             self._stdout_artifact.upload(self._stdout_filename)
             self._stdout_artifact = None
@@ -853,6 +967,7 @@ def _coverage():
     logging.basicConfig(level=logging.DEBUG)
 
     suite.addLink('Grafana', 'http://grafana.localdomain/')
+    suite.setProgress(0, 2)
 
     s1 = suite.addNode(ptHost("s1", ip="192.168.0.1", hostname="server1.domain", version="RHEL7.4", cpus=8, ram_gb=8))
     s2 = suite.addNode(ptHost("s2", ip="192.168.0.2", hostname="server2.domain", version="RHEL7.4", cpus=8, ram_gb=8))
@@ -883,7 +998,10 @@ def _coverage():
     a.upload(os.path.abspath(__file__))
     a.link([suite.uuid])
 
+    suite.setProgress(1, 2)
     suite.upload()
+    suite.setProgress(2, 2)
+    suite.complete()
     j = suite.toJson()
     suite.initFromJson(json.loads(j))
     print("Done, job: %s" % suite.uuid)

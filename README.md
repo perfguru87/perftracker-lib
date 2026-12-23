@@ -35,6 +35,36 @@ python3 ./examples/pt_suite_example_fake.py -v --pt-title="Website suite run" --
 
 Use code like `examples/pt_suite_example_populate.sh` to mass populate perftracker with fake data
 
+### Job status and progress
+
+While a suite is running, the library sends a heartbeat to the server every 5 seconds, even if there are no new results.
+So the 'Jobs' page shows which jobs are running, their progress and the remaining time. It starts in
+`suite.handleOptions()`, or in the first `suite.upload()`. Otherwise call `suite.start()`.
+
+| Status | When |
+|---|---|
+| Running | the server gets heartbeats |
+| Stale | no heartbeats for 15 seconds: the process is frozen or killed with SIGKILL, or the network is down |
+| Completed | the process has exited, or `suite.complete()` |
+| Aborted | an unhandled exception, an exit without uploaded results, or `suite.abort("reason")` |
+| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")` |
+
+Tell the library the amount of work to see the progress and the remaining time. The units can be any:
+
+```
+for n, test in enumerate(tests):
+    suite.setProgress(n, len(tests))
+    suite.addTest(run(test))
+    suite.upload()
+suite.setProgress(len(tests), len(tests))
+```
+
+Or add all the tests in advance with `status='NOTTESTED'`, and change the status when a test is done.
+
+If your suite handles an error itself and then calls `sys.exit()`, call `suite.abort()` before, because the library can't
+see the exit code. To turn the heartbeats off use `--pt-no-heartbeat` or `ptSuite(heartbeat=False)`.
+See `examples/pt_suite_example_progress.py`.
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case

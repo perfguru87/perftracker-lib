@@ -1,0 +1,215 @@
+#!/usr/bin/env python
+
+"""Runs small suites in separate processes against a fake server, and checks what they report"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = os.path.dirname(os.path.realpath(__file__))
+
+HEADER = """
+import os, signal, sys, time
+from perftrackerlib import heartbeat
+from perftrackerlib.client import ptSuite, ptTest
+heartbeat.INTERVAL_SEC = 0.2
+suite = ptSuite(project_name='Test', job_title='My job', suite_ver='1', pt_server_url=sys.argv[1])
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _answer(self, code, data):
+        body = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._answer(200, [{'id': 7, 'name': 'Test'}])
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path.endswith('/heartbeat'):
+            self.server.heartbeats.append((self.path, data))
+            self._answer(self.server.heartbeat_code, {})
+        else:
+            self.server.uploads.append(data)
+            self._answer(200, 'OK')
+
+    def log_message(self, *args):
+        pass
+
+
+class HeartbeatTest(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.heartbeats, self.server.uploads, self.server.heartbeat_code = [], [], 200
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    @staticmethod
+    def reset_signals():
+        # A shell starts its background jobs with SIGINT ignored, and the suite would inherit it
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    def start(self, code):
+        script = HEADER + textwrap.dedent(code)
+        process = subprocess.Popen([sys.executable, '-c', script, 'http://127.0.0.1:%d' % self.server.server_port],
+                                   cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   preexec_fn=None if os.name == 'nt' else self.reset_signals)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def run_suite(self, code):
+        """Returns the exit code"""
+        process = self.start(code)
+        self.output = process.communicate(timeout=30)[0]
+        return process.returncode
+
+    def stop_suite(self, signum, code='suite.start(); time.sleep(30)'):
+        process = self.start(code)
+        deadline = time.monotonic() + 20
+        while len(self.server.heartbeats) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.send_signal(signum)
+        self.output = process.communicate(timeout=30)[0]
+        return process.returncode
+
+    def reports(self):
+        # A heartbeat that is being sent at the exit can come after the final report. The real server ignores it
+        return sorted((data for _, data in self.server.heartbeats), key=lambda data: data['status'] != 'RUNNING')
+
+    def check_end(self, status, message=''):
+        reports = self.reports()
+        self.assertTrue(reports, self.output)
+        self.assertEqual((reports[-1]['status'], reports[-1]['status_msg']), (status, message), self.output)
+        self.assertEqual([r['status'] for r in reports[:-1]], ['RUNNING'] * (len(reports) - 1))
+
+    def test_completed(self):
+        self.assertEqual(self.run_suite("suite.start(); time.sleep(1); suite.upload()"), 0)
+        self.check_end('COMPLETED')
+        self.assertGreaterEqual(len(self.reports()), 4)
+        path, first = self.server.heartbeats[0]
+        self.assertEqual(path, '/api/v1.0/7/job/%s/heartbeat' % self.server.uploads[0]['uuid'])
+        self.assertEqual((first['title'], first['suite_ver']), ('My job', '1'))
+        self.assertRegex(first['begin'], r'[+-]\d\d:\d\d$')
+        self.assertEqual(len({r['session'] for r in self.reports()}), 1)
+
+    def test_upload_starts_heartbeats(self):
+        self.run_suite("suite.upload()")
+        self.check_end('COMPLETED')
+
+    def test_deleted_suite(self):
+        self.run_suite("suite.upload(); del suite; time.sleep(1)")
+        self.check_end('COMPLETED')
+        self.assertLessEqual(len(self.reports()), 3)
+
+    def test_explicit_end(self):
+        self.run_suite("suite.start(); suite.abort('no disk'); suite.upload(); time.sleep(0.5)")
+        self.check_end('ABORTED', 'no disk')
+
+    def test_exit_without_results(self):
+        self.assertEqual(self.run_suite("suite.start(); sys.exit(3)"), 3)
+        self.check_end('ABORTED', 'the suite has exited without results')
+
+    def test_exception(self):
+        self.assertEqual(self.run_suite("suite.upload(); raise ValueError('password')"), 1)
+        self.check_end('ABORTED', 'ValueError')
+        self.assertIn('Traceback', self.output)
+
+    @unittest.skipIf(os.name == 'nt', "POSIX signals")
+    def test_signals(self):
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signum=signum):
+                self.server.heartbeats.clear()
+                self.assertEqual(self.stop_suite(signum), -signum)
+                self.check_end('CANCELLED', signum.name)
+
+    @unittest.skipIf(os.name == 'nt', "POSIX signals")
+    def test_signal_handler_of_the_suite(self):
+        code = "signal.signal(signal.SIGTERM, lambda *args: sys.exit(5)); suite.upload(); time.sleep(30)"
+        self.assertEqual(self.stop_suite(signal.SIGTERM, code), 5)
+        self.check_end('CANCELLED', 'SIGTERM')
+
+    @unittest.skipIf(os.name == 'nt', "POSIX signals")
+    def test_sigkill(self):
+        self.stop_suite(signal.SIGKILL)
+        self.assertEqual({r['status'] for r in self.reports()}, {'RUNNING'})
+
+    @unittest.skipUnless(hasattr(os, 'fork'), "needs fork")
+    def test_forked_child_does_not_end_the_job(self):
+        self.run_suite("""
+            suite.upload()
+            for end in (lambda: sys.exit(0), lambda: os.kill(os.getpid(), signal.SIGTERM)):
+                if not os.fork():
+                    end()
+                os.wait()
+            time.sleep(0.5)
+        """)
+        self.check_end('COMPLETED')
+
+    def test_pickle(self):
+        self.run_suite("import pickle; suite.upload(); pickle.loads(pickle.dumps(suite)).upload()")
+        self.check_end('COMPLETED')
+        self.assertEqual(len(self.server.uploads), 2)
+
+    def test_progress(self):
+        self.run_suite("""
+            suite.start()
+            for n in range(3):
+                suite.setProgress(n, 4)
+                time.sleep(0.5)
+            suite.upload()
+        """)
+        first, last = self.reports()[0], self.reports()[-1]
+        self.assertEqual((first['progress_done'], first['progress_total'], first['eta']), (None, None, None))
+        self.assertEqual((last['progress_done'], last['progress_total']), (2, 4))
+        self.assertAlmostEqual(last['eta'], 0.5, delta=0.3)
+
+    def test_progress_of_the_tests_added_in_advance(self):
+        self.run_suite("""
+            tests = [ptTest('t%d' % n, status='NOTTESTED') for n in range(4)]
+            for t in tests:
+                suite.addTest(t)
+            suite.start()
+            for t in tests:
+                t.status = 'SUCCESS'
+            suite.upload()
+        """)
+        self.assertEqual(self.reports()[0]['progress_done'], 0)
+        self.assertEqual((self.reports()[-1]['progress_done'], self.reports()[-1]['progress_total']), (4, 4))
+
+    def test_no_progress_if_the_total_is_unknown(self):
+        self.run_suite("suite.addTest(ptTest('t')); suite.upload()")
+        self.assertIsNone(self.reports()[-1]['progress_total'])
+
+    def test_old_server(self):
+        self.server.heartbeat_code = 404
+        self.assertEqual(self.run_suite("suite.start(); time.sleep(0.5); suite.upload()"), 0)
+        self.assertEqual((len(self.reports()), len(self.server.uploads)), (1, 1))
+
+    def test_server_errors_do_not_break_the_suite(self):
+        self.server.heartbeat_code = 500
+        self.assertEqual(self.run_suite("suite.start(); time.sleep(1); suite.upload()"), 0)
+        self.assertGreaterEqual(len(self.reports()), 4)
+        self.assertEqual(self.output.count("can't report"), 1)
+
+    def test_turned_off(self):
+        self.run_suite("suite._heartbeat_enabled = False; suite.upload()")
+        self.run_suite("suite._save_to_file = '-'; suite.start(); suite.upload()")
+        self.assertEqual(self.reports(), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
