@@ -588,6 +588,7 @@ class ptSuite:
 
         self.tests = []
         self._key2test = {}
+        self.planned_tests = []  # from planTests()
 
         self.pt_server = ptServer(pt_server_url)
         self._save_to_file = save_to_file
@@ -644,6 +645,19 @@ class ptSuite:
         """
         self._progress = (float(done), float(total), eta_sec)
         self._updatePace(float(done))
+
+    def planTests(self, tag, categories, group=None):
+        """
+        tag, group - the same as in the tests
+        categories - categories of all the tests with this tag that the suite is going to run: ['1 thread', '2 threads']
+
+        While the job is running, the chart of these tests has the X axis of the whole run, with the points that are
+        ready. Without this method the X axis ends at the last uploaded test. The plan is sent in the next upload().
+        Another call with the same tag and group replaces the plan.
+        """
+        group = group or ''
+        self.planned_tests = [p for p in self.planned_tests if (p['tag'], p['group']) != (tag, group)]
+        self.planned_tests.append({'tag': tag, 'group': group, 'categories': [str(c) for c in categories]})
 
     def complete(self):
         """The job has done its work. Not needed if the process exits after that"""
@@ -968,6 +982,7 @@ def _coverage():
 
     suite.addLink('Grafana', 'http://grafana.localdomain/')
     suite.setProgress(0, 2)
+    suite.planTests("Login time", ["%d parallel users" % 2 ** p for p in range(0, 7)], group="Latency tests")
 
     s1 = suite.addNode(ptHost("s1", ip="192.168.0.1", hostname="server1.domain", version="RHEL7.4", cpus=8, ram_gb=8))
     s2 = suite.addNode(ptHost("s2", ip="192.168.0.2", hostname="server2.domain", version="RHEL7.4", cpus=8, ram_gb=8))

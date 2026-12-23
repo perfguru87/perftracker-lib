@@ -61,6 +61,13 @@ suite.setProgress(len(tests), len(tests))
 
 Or add all the tests in advance with `status='NOTTESTED'`, and change the status when a test is done.
 
+To see the whole X axis of a chart from the beginning, and not only up to the last uploaded test, tell the library which
+categories the tests of this chart are going to have. It needs a server with the support of `planned_tests`, an older one ignores it:
+
+```
+suite.planTests("Benchmark", ["%d clients" % n for n in range(1, 21)], group="My group")
+```
+
 If your suite handles an error itself and then calls `sys.exit()`, call `suite.abort()` before, because the library can't
 see the exit code. To turn the heartbeats off use `--pt-no-heartbeat` or `ptSuite(heartbeat=False)`.
 See `examples/pt_suite_example_progress.py`.

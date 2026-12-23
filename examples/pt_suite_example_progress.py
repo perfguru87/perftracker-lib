@@ -16,6 +16,7 @@ from perftrackerlib.client import ptSuite, ptTest
 
 
 def main(suite, count, duration):
+    suite.planTests("Benchmark", ["%d clients" % (n + 1) for n in range(count)])
     for n in range(count):
         suite.setProgress(n, count)
         time.sleep(duration)
