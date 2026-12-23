@@ -1,4 +1,4 @@
-%define _ver 0.2.0
+%define _ver 0.2.1
 
 Name:		python39-perftracker-lib
 Version:	%{_ver}
@@ -39,6 +39,8 @@ echo -e "\n====== The perftracker-lib uninstallation done =========\n"
 /bin/pt-artifact-ctl.py
 
 %changelog
+* Wed Dec 23 2026 <perfguru87@gmail.com>
+- update to 0.2.1
 * Wed Dec 23 2026 <perfguru87@gmail.com>
 - update to 0.2.0, require Python 3.9
 * Mon Jul 20 2020 <perfguru87@gmail.com>

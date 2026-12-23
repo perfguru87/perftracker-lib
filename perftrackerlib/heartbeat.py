@@ -4,6 +4,7 @@
 Reports to the perftracker server that a job is running, its progress, and how it has ended.
 
 - a background thread sends a heartbeat every 5 seconds, even if there are no new results
+- the same thread sends new results, see live_results.py
 - an unhandled exception ends the job as 'ABORTED'
 - Ctrl+C, SIGTERM and SIGHUP end the job as 'CANCELLED'
 - a normal exit of the process, or ptSuite.complete(), ends the job as 'COMPLETED', or as 'ABORTED' if the suite has not
@@ -30,7 +31,11 @@ import weakref
 
 import requests
 
+from .live_results import ptLiveResults
+
 INTERVAL_SEC = 5
+# After a new result wait for more, a suite often adds several tests at once
+RESULTS_DELAY_SEC = 0.5
 # A lost heartbeat must not delay the next one, the server waits for 15 seconds only
 TIMEOUT_SEC = 4
 # Delays the exit of the suite if the server is down
@@ -55,7 +60,9 @@ class ptHeartbeat:
         self._suite = weakref.ref(suite)
         self._session = str(uuid.uuid4())
         self._pid = os.getpid()
+        self.results = ptLiveResults()
         self._stopped = threading.Event()
+        self._new_results = threading.Event()
         self._finished = False
         self._warned = False
 
@@ -66,6 +73,10 @@ class ptHeartbeat:
         self._send(self._suite(), RUNNING)
         if not self._stopped.is_set():
             threading.Thread(target=self._work, name="pt-heartbeat", daemon=True).start()
+
+    def wake(self):
+        """The suite has new results"""
+        self._new_results.set()
 
     def finish(self, status=None, message='', suite=None):
         """
@@ -80,6 +91,9 @@ class ptHeartbeat:
         if self._stopped.is_set():
             return  # the server doesn't support heartbeats
         self._stopped.set()
+        self.wake()
+        # What the suite has not uploaded, e.g. because of an exception
+        self.results.send(suite, FINAL_TIMEOUT_SEC, wait=1)
         if status is None:
             if _exit_reason:
                 status, message = _exit_reason
@@ -95,13 +109,33 @@ class ptHeartbeat:
         while True:
             # Skip what is missed, e.g. while the computer was sleeping
             due = max(due + INTERVAL_SEC, time.monotonic())
-            if self._stopped.wait(max(0, due - time.monotonic())):
+            while self._new_results.wait(max(0, due - time.monotonic())):
+                if self._stopped.wait(min(RESULTS_DELAY_SEC, max(0, due - time.monotonic()))):
+                    return
+                self._new_results.clear()
+                if not self._send_results():
+                    return
+                if time.monotonic() >= due:
+                    break
+            if self._stopped.is_set():
                 return
             suite = self._suite()
             if suite is None:
                 return
             self._send(suite, RUNNING)
             del suite  # do not keep it alive until the next heartbeat
+            # Also finds the tests that have changed without addTest()
+            if self._stopped.is_set() or not self._send_results():
+                return
+
+    def _send_results(self):
+        """Returns False if the suite is deleted"""
+        suite = self._suite()
+        if suite is None:
+            return False
+        if self.results.send(suite, TIMEOUT_SEC):
+            self.wake()
+        return True
 
     def _send(self, suite, status, message='', timeout=TIMEOUT_SEC):
         try:

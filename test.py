@@ -10,6 +10,7 @@ from execute import execute
 
 libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/heartbeat.py", 0),
+        ("perftrackerlib/live_results.py", 0),
         ("perftrackerlib/helpers/tee.py", 100),
         ("perftrackerlib/helpers/ptshell.py", 50),
         ("perftrackerlib/helpers/decorators.py", 75),
