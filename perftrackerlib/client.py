@@ -605,6 +605,7 @@ class ptSuite:
         self._heartbeat_enabled = heartbeat
         self._live_results = live_results
         self._heartbeat = None
+        self._current_test = None
         self._uploaded = False
         self._progress = None  # (done, total, eta_sec) from setProgress()
         self._pace_begin = None  # (time, done) when the work has started
@@ -663,6 +664,25 @@ class ptSuite:
         group = group or ''
         self.planned_tests = [p for p in self.planned_tests if (p['tag'], p['group']) != (tag, group)]
         self.planned_tests.append({'tag': tag, 'group': group, 'categories': [str(c) for c in categories]})
+
+    def setCurrentTest(self, tag, group=None, category=None, description=None, cmdline=None):
+        """
+        Tells the server which test runs now, so that the page of the job shows it. Call it before the test starts, and
+        setCurrentTest(None) when nothing runs. The arguments are the same as in ptTest.
+
+        Another call with the same tag, group and category, e.g. when the command line gets known, does not restart the
+        time of the test.
+        """
+        current = None
+        if tag is not None:
+            current = {'tag': str(tag), 'group': group or '', 'category': str(category) if category is not None else '',
+                       'description': description or '', 'cmdline': cmdline or ''}
+            previous = self._current_test
+            same = previous and all(previous[key] == current[key] for key in ('tag', 'group', 'category'))
+            current['begin'] = previous['begin'] if same else datetime.datetime.now().astimezone().isoformat()
+        self._current_test = current
+        if self._heartbeat:
+            self._heartbeat.wakeStatus()
 
     def complete(self):
         """The job has done its work. Not needed if the process exits after that"""
@@ -732,6 +752,7 @@ class ptSuite:
             'progress_done': done,
             'progress_total': total,
             'eta': eta_sec,
+            'current_test': self._current_test,
         }
 
     def addNode(self, node):

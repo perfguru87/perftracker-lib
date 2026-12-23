@@ -61,6 +61,14 @@ suite.setProgress(len(tests), len(tests))
 
 Or add all the tests in advance with `status='NOTTESTED'`, and change the status when a test is done.
 
+To show on the page of the job which test runs now, and for how long, call it before each test:
+
+```
+suite.setCurrentTest("Benchmark", group="My group", category="1 client", cmdline="bench -c 1")
+suite.addTest(run(test))
+suite.setCurrentTest(None)
+```
+
 While a suite is running, its charts show the X axis of the whole run. The server takes it from the last completed run of the
 same command, so nothing is needed for that. To have it in the first run too, tell the library which categories the tests of
 a chart are going to have (an old server ignores it):

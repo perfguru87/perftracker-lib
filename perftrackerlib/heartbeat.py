@@ -63,6 +63,7 @@ class ptHeartbeat:
         self.results = ptLiveResults()
         self._stopped = threading.Event()
         self._new_results = threading.Event()
+        self._status_changed = False
         self._finished = False
         self._warned = False
 
@@ -77,6 +78,11 @@ class ptHeartbeat:
     def wake(self):
         """The suite has new results"""
         self._new_results.set()
+
+    def wakeStatus(self):
+        """The status of the suite has changed, don't wait for the next heartbeat"""
+        self._status_changed = True
+        self.wake()
 
     def finish(self, status=None, message='', suite=None):
         """
@@ -113,6 +119,15 @@ class ptHeartbeat:
                 if self._stopped.wait(min(RESULTS_DELAY_SEC, max(0, due - time.monotonic()))):
                     return
                 self._new_results.clear()
+                if self._status_changed:
+                    self._status_changed = False
+                    suite = self._suite()
+                    if suite is None:
+                        return
+                    self._send(suite, RUNNING)
+                    del suite  # do not keep it alive
+                    if self._stopped.is_set():
+                        return
                 if not self._send_results():
                     return
                 if time.monotonic() >= due:
