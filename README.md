@@ -61,8 +61,9 @@ suite.setProgress(len(tests), len(tests))
 
 Or add all the tests in advance with `status='NOTTESTED'`, and change the status when a test is done.
 
-To see the whole X axis of a chart from the beginning, and not only up to the last uploaded test, tell the library which
-categories the tests of this chart are going to have. It needs a server with the support of `planned_tests`, an older one ignores it:
+While a suite is running, its charts show the X axis of the whole run. The server takes it from the last completed run of the
+same command, so nothing is needed for that. To have it in the first run too, tell the library which categories the tests of
+a chart are going to have (an old server ignores it):
 
 ```
 suite.planTests("Benchmark", ["%d clients" % n for n in range(1, 21)], group="My group")

@@ -652,7 +652,8 @@ class ptSuite:
         categories - categories of all the tests with this tag that the suite is going to run: ['1 thread', '2 threads']
 
         While the job is running, the chart of these tests has the X axis of the whole run, with the points that are
-        ready. Without this method the X axis ends at the last uploaded test. The plan is sent in the next upload().
+        ready. The server takes it from the last completed run of the same command, so this method is needed only for
+        the first run, or if the next one is different. The plan is sent in the next upload().
         Another call with the same tag and group replaces the plan.
         """
         group = group or ''
@@ -783,6 +784,9 @@ class ptSuite:
                 elif type(member) is list:
                     if len(member):
                         for j in json_obj[el_name]:
+                            if isinstance(member[0], dict):
+                                member.append(j)
+                                continue
                             if hasattr(member[0], 'validate'):
                                 new_obj = member[0].__class__(validate=False)
                             else:
