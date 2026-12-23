@@ -3,9 +3,7 @@ A client library for the [perftracker](https://github.com/perfguru87/perftracker
 
 ## Supported python version
 
-python2.7
-
-python3.0+
+python3.9+
 
 ## Building and installing the perftracker-client python package
 
@@ -18,8 +16,7 @@ pip install perftrackerlib
 Installing from sources:
 
 ```
-python3 ./setup.py build
-python3 ./setup.py install
+python3 -m pip install .
 ```
 
 ## Usage Examples

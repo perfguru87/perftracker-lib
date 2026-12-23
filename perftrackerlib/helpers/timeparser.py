@@ -43,8 +43,9 @@ class TimeParser:
 
     def _parse_text(self, fmt, text):
         try:
-            if fmt in ['%b %d %H:%M:%S %f', '%b %d %H:%M', '%b %d %H:%M:%S']:
-                return datetime.datetime.strptime(text, fmt).replace(datetime.datetime.now().year)
+            if '%Y' not in fmt:
+                # python 3.15+ refuses to parse a day of month without a year, so assume the current one
+                return datetime.datetime.strptime("%d %s" % (datetime.datetime.now().year, text), '%Y ' + fmt)
             return datetime.datetime.strptime(text, fmt)
         except ValueError:
             return None

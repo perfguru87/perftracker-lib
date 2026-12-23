@@ -7,10 +7,8 @@ __license__ = "MIT"
 
 # based on https://github.com/pydanny/cached-property/blob/master/cached_property.py
 
-try:
-    import asyncio
-except (ImportError, SyntaxError):
-    asyncio = None
+import asyncio
+import inspect
 
 
 class cached_property(object):
@@ -28,19 +26,17 @@ class cached_property(object):
         if obj is None:
             return self
 
-        if asyncio and asyncio.iscoroutinefunction(self.func):
+        if inspect.iscoroutinefunction(self.func):
             return self._wrap_in_coroutine(obj)
 
         value = obj.__dict__[self.func.__name__] = self.func(obj)
         return value
 
     def _wrap_in_coroutine(self, obj):
-
-        @asyncio.coroutine
-        def wrapper():
+        async def wrapper():
             future = asyncio.ensure_future(self.func(obj))
             obj.__dict__[self.func.__name__] = future
-            return future
+            return await future
 
         return wrapper()
 
