@@ -113,6 +113,16 @@ Make a change and test your code before commit:
 python ./test.py
 ```
 
+The tests need a perftracker server on http://127.0.0.1:9000 with a project named `Test`. GitHub Actions runs
+them for every pull request on all the supported Python versions.
+
+## Releasing a new version
+
+1. Update the version in `perftrackerlib/__init__.py` and in the `*.spec` files, and merge it to `master`
+2. Tag this commit and push the tag, e.g. `git tag v1.2.3 && git push origin v1.2.3`
+
+GitHub Actions then runs the tests, checks that the tag matches the version, and publishes the package to PyPI.
+
 ## Release notes
 
 See [http://www.perftracker.org/client/#Release_Notes](http://www.perftracker.org/client/#Release_Notes)
