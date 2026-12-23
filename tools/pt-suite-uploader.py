@@ -153,6 +153,7 @@ def parse_text(suite, text):
             except ValueError as e:
                 logging.error("error in line: %s" % line)
                 logging.error(str(e))
+                suite.abort("can't parse the results")
                 sys.exit(-1)
 
         if validate_test(test, line):
@@ -161,6 +162,7 @@ def parse_text(suite, text):
     logging.info("%d tests found" % len(suite.tests))
     if not len(suite.tests):
         print("aborting")
+        suite.abort("no tests found")
         sys.exit(-1)
 
 
@@ -251,6 +253,7 @@ def main():
     logging.info("%d tests found" % len(suite.tests))
     if not len(suite.tests):
         print("aborting")
+        suite.abort("no tests found")
         sys.exit(-1)
 
     suite.upload()
