@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-"""Runs small suites in separate processes against a fake server, and checks what they report"""
+"""Runs small suites in separate processes against a fake server, and checks what they report and send"""
 
 import json
 import os
@@ -44,6 +44,12 @@ class Handler(BaseHTTPRequestHandler):
             self.server.uploads.append(data)
             self._answer(200, 'OK')
 
+    def do_PATCH(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        time.sleep(self.server.patch_delay)
+        self.server.patches.append((self.path, body['tests']))
+        self._answer(self.server.patch_code, {})
+
     def log_message(self, *args):
         pass
 
@@ -52,6 +58,7 @@ class HeartbeatTest(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.heartbeats, self.server.uploads, self.server.heartbeat_code = [], [], 200
+        self.server.patches, self.server.patch_code, self.server.patch_delay = [], 200, 0
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -209,6 +216,103 @@ class HeartbeatTest(unittest.TestCase):
         self.run_suite("suite._heartbeat_enabled = False; suite.upload()")
         self.run_suite("suite._save_to_file = '-'; suite.start(); suite.upload()")
         self.assertEqual(self.reports(), [])
+
+    def patches(self):
+        return [[(t['tag'], t['scores']) for t in tests] for _, tests in self.server.patches]
+
+    def test_live_results(self):
+        self.run_suite("""
+            suite.start()
+            suite.addTest(ptTest('a', scores=[1]))
+            suite.addTest(ptTest('b', scores=[2]))
+            time.sleep(1.5)
+            suite.addTest(ptTest('c', scores=[3]))
+            time.sleep(1.5)
+            suite.addTest(ptTest('a', scores=[4]))  # one more score of the same test
+            time.sleep(1.5)
+            suite.upload()
+            time.sleep(0.5)
+        """)
+        self.assertEqual(self.patches(), [[('a', [1]), ('b', [2])], [('c', [3])], [('a', [1, 4])]], self.output)
+        upload, = self.server.uploads
+        self.assertEqual({path for path, _ in self.server.patches}, {'/api/v1.0/7/job/%s' % upload['uuid']})
+        self.assertEqual(self.server.patches[0][1][1], upload['tests'][1])
+        self.check_end('COMPLETED')
+
+    def test_live_results_changed_by_the_suite(self):
+        self.run_suite("""
+            t = ptTest('a', status='NOTTESTED')
+            suite.addTest(t)
+            suite.start()
+            time.sleep(0.5)
+            t.add_score(1)
+            t.status = 'SUCCESS'
+            time.sleep(1)
+        """)
+        self.assertEqual(self.patches(), [[('a', [1])]])
+
+    def test_live_results_of_a_crashed_suite(self):
+        self.run_suite("suite.start(); suite.addTest(ptTest('a', scores=[1])); raise ValueError()")
+        self.assertEqual(self.patches(), [[('a', [1])]])
+        self.check_end('ABORTED', 'ValueError')
+
+    def test_no_live_results_until_the_old_job_is_replaced(self):
+        self.run_suite("""
+            suite.uuid = '11111111-2222-11e8-85cb-8c85907924aa'
+            suite.start()
+            suite.addTest(ptTest('a', scores=[1]))
+            time.sleep(1)
+            suite.upload()
+            suite.addTest(ptTest('b', scores=[2]))
+            time.sleep(1)
+        """)
+        self.assertEqual(self.patches(), [[('b', [2])]])
+
+    def test_many_live_results(self):
+        self.run_suite("""
+            suite.start()
+            for n in range(250):
+                suite.addTest(ptTest('t%d' % n, scores=[1]))
+            time.sleep(3)
+        """)
+        self.assertEqual([len(p) for p in self.patches()], [100, 100, 50])
+
+    def test_server_without_live_results(self):
+        for code in (400, 404):
+            with self.subTest(code=code):
+                self.server.patches.clear()
+                self.server.uploads.clear()
+                self.server.patch_code = code
+                self.assertEqual(self.run_suite("""
+                    suite.start()
+                    suite.addTest(ptTest('a', scores=[1]))
+                    time.sleep(1.5)
+                    suite.upload()
+                """), 0)
+                self.assertEqual((len(self.patches()), len(self.server.uploads)), (1, 1))
+
+    def test_live_results_are_sent_again_after_an_error(self):
+        self.server.patch_code = 500
+        self.run_suite("suite.start(); suite.addTest(ptTest('a', scores=[1])); time.sleep(1.5); suite.upload()")
+        self.assertGreater(len(self.patches()), 2)
+        self.assertEqual(self.output.count("can't send new results"), 1)
+        self.check_end('COMPLETED')
+
+    @unittest.skipIf(os.name == 'nt', "POSIX signals")
+    def test_signal_while_results_are_sent(self):
+        self.server.patch_delay = 2
+        code = "suite.start(); suite.addTest(ptTest('a', scores=[1])); time.sleep(30)"
+        self.assertEqual(self.stop_suite(signal.SIGTERM, code), -signal.SIGTERM)
+        self.check_end('CANCELLED', 'SIGTERM')
+
+    def test_live_results_turned_off(self):
+        self.run_suite("""
+            suite._live_results = False
+            suite.start()
+            suite.addTest(ptTest('a', scores=[1]))
+            time.sleep(1)
+        """)
+        self.assertEqual(self.patches(), [])
 
 
 if __name__ == '__main__':

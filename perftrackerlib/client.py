@@ -551,7 +551,7 @@ class ptSuite:
                  product_name=None, product_ver=None, regression_name=None,
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
-                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True):
+                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
         suite_name - suite name to filter/search: 'disk tests'
@@ -560,6 +560,8 @@ class ptSuite:
         begin      - time when job started (must have the datetime.datetime type)
         end        - time when job ended (must have the datetime.datetime type)
         heartbeat  - report to the server that the job is running, its progress and how it has ended, see start()
+        live_results - send every test to the server soon after addTest(), needs the heartbeat. The suite still has to
+                     call upload() in the end
         """
 
         self._seq_num = 0
@@ -573,6 +575,7 @@ class ptSuite:
         self.suite_name = suite_name
         self.suite_ver = suite_ver
         self.uuid = uuid1 if uuid1 else uuid.uuid1()
+        self._new_uuid = None if uuid1 else self.uuid
         self.append = append
         self.replace = replace
 
@@ -599,6 +602,7 @@ class ptSuite:
         self._stderr_artifact = None
 
         self._heartbeat_enabled = heartbeat
+        self._live_results = live_results
         self._heartbeat = None
         self._uploaded = False
         self._progress = None  # (done, total, eta_sec) from setProgress()
@@ -689,6 +693,15 @@ class ptSuite:
             eta_sec = max(0, (total - last[1]) * sec_per_unit - (time.monotonic() - last[0]))
         return done, total, eta_sec
 
+    def _canSendLiveResults(self):
+        # A job with a given uuid can have the results of the previous run. They stay until the first upload() replaces
+        # them
+        return self._live_results and (self.append or self._uploaded or self.uuid == self._new_uuid)
+
+    @staticmethod
+    def _encodeTest(test):
+        return json.dumps(test, cls=ptJsonEncoder)
+
     def _heartbeatRequest(self):
         """Returns the url and the json for ptHeartbeat"""
         done, total, eta_sec = self._getProgress()
@@ -748,6 +761,8 @@ class ptSuite:
         else:
             raise ptRuntimeException("ptTest with received tag, group, category already exists, but other "
                                      "attributes differs")
+        if self._heartbeat:
+            self._heartbeat.wake()
 
     def addArtifact(self, uuid1=None):
         return ptArtifact(pt_server=self.pt_server, uuid1=uuid1)
@@ -845,11 +860,12 @@ class ptSuite:
 
         self.start()
 
-        json_data = self.toJson()
-
         logging.debug("posting data to %s:\n%s" % ('/%d/job/' % self.project_id, json_prettified))
 
-        response = self.pt_server.post('%d/job/' % self.project_id, decode_json=False, data=json_data)
+        def _post():
+            return self.pt_server.post('%d/job/' % self.project_id, decode_json=False, data=self.toJson())
+
+        response = self._heartbeat.results.upload(self, _post) if self._heartbeat else _post()
 
         if response.status_code != httplib.OK:
             logging.error("job json upload failed, status %d, %s" % (response.status_code, response.text))
@@ -887,6 +903,8 @@ class ptSuite:
                      help="stdout & stderr logs time to live (days), default %default")
         g.add_option("--pt-no-heartbeat", action="store_true",
                      help="Do not report to perftracker that the job is running, its progress and how it has ended")
+        g.add_option("--pt-no-live-results", action="store_true",
+                     help="Do not send every result at once, only when the suite uploads the whole job")
         option_parser.add_option_group(g)
 
     def handleOptions(self, options):
@@ -931,6 +949,8 @@ class ptSuite:
                                                linked_uuids=[self.uuid])
         if _exists(options, 'pt_no_heartbeat'):
             self._heartbeat_enabled = False
+        if _exists(options, 'pt_no_live_results'):
+            self._live_results = False
 
         self.validateProjectName()
         self.start()

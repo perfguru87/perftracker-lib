@@ -65,6 +65,18 @@ If your suite handles an error itself and then calls `sys.exit()`, call `suite.a
 see the exit code. To turn the heartbeats off use `--pt-no-heartbeat` or `ptSuite(heartbeat=False)`.
 See `examples/pt_suite_example_progress.py`.
 
+### Live results
+
+The library sends every result to the server in about a second after `suite.addTest()`, so there is no need to call
+`suite.upload()` after every test. Only new and changed tests are sent. Still call `suite.upload()` in the end: it sends the
+whole job with its links and nodes, links it to its regression, and marks it as completed.
+
+- It works together with the heartbeats, and needs a PerfTracker server that supports it. With an older one the results
+  appear after `suite.upload()`
+- If the suite rewrites an existing job (`--pt-replace` or `ptSuite(uuid1=...)`), the old results stay until the first
+  `suite.upload()`, and only then the live results start
+- To turn it off use `--pt-no-live-results` or `ptSuite(live_results=False)`
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case
