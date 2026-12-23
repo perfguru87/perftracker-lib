@@ -1,3 +1,4 @@
 requests
 python-dateutil
 citizenshell
+standard-telnetlib; python_version >= "3.13"

@@ -14,7 +14,7 @@ import datetime
 import uuid
 import inspect
 import logging
-import pipes
+import shlex
 import subprocess
 import bz2
 import random
@@ -86,7 +86,7 @@ class ptJsonEncoder(json.JSONEncoder):
             val = obj.__dict__[key]
             if val is None or not val:
                 continue
-            if type(val) == str:
+            if isinstance(val, str):
                 try:
                     val = val.decode(errors='ignore').encode('utf-8')
                 except AttributeError as e:
@@ -431,7 +431,7 @@ class ptTest:
             self.scores.append(pt_float(score))
 
     def add_deviation(self, dev):
-        self.scores.append(pt_float(dev))
+        self.deviations.append(pt_float(dev))
 
     def add_artifact(self, artifact):
         assert isinstance(artifact, ptArtifact)
@@ -561,7 +561,7 @@ class ptSuite:
 
         self._seq_num = 0
         self.job_title = job_title
-        self.cmdline = cmdline if cmdline else " ".join(map(pipes.quote, sys.argv))
+        self.cmdline = cmdline if cmdline else " ".join(map(shlex.quote, sys.argv))
         self.project_name = project_name
         self.project_id = None
         self.product_name = product_name

@@ -121,7 +121,7 @@ def parse_json(suite, text):
 
 
 def parse_text(suite, text):
-    r = re.compile("(?P<tag>\w+):\s+(?P<val>.*)$")
+    r = re.compile(r"(?P<tag>\w+):\s+(?P<val>.*)$")
 
     data = []
 
@@ -246,7 +246,7 @@ def main():
             op.print_usage()
             print("error: command line is required")
             sys.exit(-1)
-        parse_text(suite, run(suite, subprocess.list2cmdline(args)))
+        parse_text(suite, run(subprocess.list2cmdline(args)))
 
     logging.info("%d tests found" % len(suite.tests))
     if not len(suite.tests):

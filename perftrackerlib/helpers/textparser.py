@@ -25,7 +25,7 @@ class ptRowParser:
         m = self.regexp.match(line) if match else self.regexp.search(line)
 
         if m:
-            if type(self.obj_cb) == list:
+            if type(self.obj_cb) is list:
                 for obj_cb in self.obj_cb:
                     obj_cb(m)
             else:

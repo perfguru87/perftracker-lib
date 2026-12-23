@@ -88,15 +88,15 @@ class LargeLogFile:
         self._timeparser = TimeParser()
 
         if begin_time is not None:
-            if type(begin_time) == str:
+            if type(begin_time) is str:
                 x, y = self._timeparser.parse(begin_time)
                 begin_time, _ = self._timeparser.parse(begin_time)
-            assert type(begin_time) == datetime.datetime, "Unsupported begin_time type: " + str(type(begin_time))
+            assert type(begin_time) is datetime.datetime, "Unsupported begin_time type: " + str(type(begin_time))
 
         if end_time is not None:
-            if type(end_time) == str:
+            if type(end_time) is str:
                 end_time, _ = self._timeparser.parse(end_time)
-            assert type(end_time) == datetime.datetime, "Unsupported end_time type: " + str(type(end_time))
+            assert type(end_time) is datetime.datetime, "Unsupported end_time type: " + str(type(end_time))
 
         self.begin_time = begin_time
         self.end_time = end_time
@@ -256,7 +256,7 @@ def _coverage():
                      (5, "2018-05-05 03:04:00", "2018-06-10 03:04:00")]:
             lines, begin, end = case
             f = LargeLogFile(os.path.join(dir_path, '.testdata', 'large_file.txt'), begin, end)
-            seen_lines = [l for l in f.readlines_with_time()]
+            seen_lines = list(f.readlines_with_time())
             if lines != len(seen_lines):
                 raise RuntimeError("file %s, case '%s' failed! %d lines found instead of %d:\n  %s" %
                                    (filename, case, len(seen_lines), lines,

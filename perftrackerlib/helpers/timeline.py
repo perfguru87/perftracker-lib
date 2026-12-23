@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import datetime
+from collections.abc import Iterable, Mapping
 
 from .html import pt_html_escape
 
@@ -37,9 +38,9 @@ if sys.version_info >= (3, 0):
 def _unicode2str(data):
     if isinstance(data, basestring):
         return str(data)
-    elif isinstance(data, collections.Mapping):
-        return dict(map(_unicode2str, data.iteritems()))
-    elif isinstance(data, collections.Iterable):
+    elif isinstance(data, Mapping):
+        return dict(map(_unicode2str, data.items()))
+    elif isinstance(data, Iterable):
         return type(data)(map(_unicode2str, data))
     else:
         return data
@@ -150,10 +151,10 @@ class ptTask:
         if s == "":
             return " "
 
-        if type(s) == int:
+        if type(s) is int:
             return "new uDate(%d)" % s
 
-        if type(s) == datetime.datetime:
+        if type(s) is datetime.datetime:
             t = _to_local_tz(s)
             return "new uDate(%s, %s, %s, %s, %s, %s, %s)" % \
                    (t.year, t.month - 1, t.day, t.hour, t.minute, t.second, t.microsecond)

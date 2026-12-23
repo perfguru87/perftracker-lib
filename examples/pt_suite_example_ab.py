@@ -19,9 +19,9 @@ sys.path.insert(0, os.path.join(bindir, ".."))
 from perftrackerlib.client import ptSuite, ptHost, ptVM, ptComponent, ptProduct, ptTest
 from perftrackerlib import __version__
 
-reRPS = re.compile("Requests per second:\s+(\d+\.\d+).*")
-reERR = re.compile("Failed requests:\s+(\d+).*")
-reREQ = re.compile("Complete requests:\s+(\d+).*")
+reRPS = re.compile(r"Requests per second:\s+(\d+\.\d+).*")
+reERR = re.compile(r"Failed requests:\s+(\d+).*")
+reREQ = re.compile(r"Complete requests:\s+(\d+).*")
 
 EXIT_AB_ERROR = -1
 EXIT_URL_VALIDATION = -2

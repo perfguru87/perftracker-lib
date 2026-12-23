@@ -83,13 +83,11 @@ def test_all():
         coverage_one(lib, coverage_target)
 
     for test in tests:
-        test_one("python2.7 %s" % test)
-        test_one("python3 %s" % test)
+        test_one("\"%s\" %s" % (sys.executable, test))
 
     for lib, _ in libs:
         mod = lib2mod(lib)
-        test_one("python2.7 -m \"%s\"" % mod)
-        test_one("python3 -m \"%s\"" % mod)
+        test_one("\"%s\" -m \"%s\"" % (sys.executable, mod))
 
 #   test_one("2to3 -p \"%s\"" % root)
 #   for t in tests:
