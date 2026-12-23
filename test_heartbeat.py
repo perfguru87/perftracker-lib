@@ -201,6 +201,19 @@ class HeartbeatTest(unittest.TestCase):
         self.run_suite("suite.addTest(ptTest('t')); suite.upload()")
         self.assertIsNone(self.reports()[-1]['progress_total'])
 
+    def test_planned_tests(self):
+        self.run_suite("""
+            suite.upload()
+            suite.planTests('t', ['old'])
+            suite.planTests('t', [1, 2], group='g')
+            suite.planTests('t', ['1 thread', '2 threads'])
+            suite.upload()
+        """)
+        first, last = self.server.uploads
+        self.assertNotIn('planned_tests', first)
+        self.assertEqual(last['planned_tests'], [{'tag': 't', 'group': 'g', 'categories': ['1', '2']},
+                                                 {'tag': 't', 'group': '', 'categories': ['1 thread', '2 threads']}])
+
     def test_old_server(self):
         self.server.heartbeat_code = 404
         self.assertEqual(self.run_suite("suite.start(); time.sleep(0.5); suite.upload()"), 0)
