@@ -1,0 +1,66 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:  # publish.yml runs the same tests before a release
+
+permissions:
+  contents: read
+
+env:
+  # The perftracker server the tests upload their results to
+  PERFTRACKER_REF: c1701c1cee24290cd9e5b1693962ce27009cb2fe
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04  # newer images have no Python 3.9
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the package and the test tools
+        run: python -m pip install ".[test]"
+
+      - name: Start a perftracker server
+        run: |
+          docker build -t perftracker "https://github.com/perfguru87/perftracker.git#$PERFTRACKER_REF"
+          docker run -d --name perftracker -p 127.0.0.1:9000:8000 perftracker sh -c '
+            python manage.py migrate --noinput &&
+            python manage.py shell -c "from perftracker.models.project import ProjectModel as P
+          for name in (\"Test\", \"Default project\"):
+              P.objects.get_or_create(name=name, defaults={\"nav_prio\": 1})" &&
+            exec python manage.py runserver 0.0.0.0:8000'
+          for _ in $(seq 60); do
+            curl -sf http://127.0.0.1:9000/api/v1.0/0/project/ && exit 0
+            sleep 1
+          done
+          echo "The perftracker server did not start"
+          exit 1
+
+      - name: Run the tests
+        run: python test.py
+
+      - name: Run the examples
+        run: |
+          python examples/pt_suite_example_minimal.py
+          python examples/pt_suite_example_fake.py --pt-project "Default project"
+          python examples/pt_suite_example_fake_microservice.py --pt-project "Default project"
+          python tools/pt-suite-uploader.py --pt-project Test -- /bin/echo "tag: my test; score: 2.3;"
+
+      - name: Show the server log
+        if: failure()
+        run: docker logs --tail 200 perftracker
