@@ -500,7 +500,11 @@ class ptEnvNode:
     def __init__(self, name=None, version=None, node_type=None, ip=None, hostname=None, params=None,
                  cpus=0, cpus_topology=None, cpu_info=None, ram_info=None,
                  ram_mb=0, ram_gb=0, disk_gb=0, links=None, scan_info=False,
-                 ssh_user=None, ssh_password=None, validate=True):
+                 ssh_user=None, ssh_password=None, validate=True, disk_iops=None, disk_mbps=None):
+        """
+        disk_iops and disk_mbps are the limits of the disk of the node: operations per second and MB per second.
+        None means no limit. A server that does not know them ignores them
+        """
         self.name = name
         self.version = version
         self.node_type = node_type
@@ -518,6 +522,8 @@ class ptEnvNode:
 
         self.ram_mb = ram_mb if ram_mb else ram_gb * 1024
         self.disk_gb = disk_gb
+        self.disk_iops = disk_iops
+        self.disk_mbps = disk_mbps
 
         self.links = links if links else {}
         if validate:
@@ -563,6 +569,8 @@ class ptEnvNode:
         _check(self.cpus is None or type(self.cpus) is int, "cpus must be an integer")
         _check(self.ram_mb is None or type(self.ram_mb) is int, "ram_mb must be an integer")
         _check(self.disk_gb is None or type(self.disk_gb) is int, "disk_gb must be an integer")
+        _check(self.disk_iops is None or type(self.disk_iops) is int, "disk_iops must be an integer")
+        _check(self.disk_mbps is None or type(self.disk_mbps) is int, "disk_mbps must be an integer")
         _check(self.links is None or type(self.links) is dict, "links must be a dict")
 
     def addNode(self, node):

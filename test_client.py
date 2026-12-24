@@ -389,8 +389,13 @@ class ClientTest(unittest.TestCase):
         begin, end = datetime.datetime(2026, 1, 1, 10, 0), datetime.datetime(2026, 1, 1, 11, 0)
         saved = self.new_suite(job_title='Saved job', begin=begin, end=end)
         host = saved.addNode(ptHost('h1', model='M1', cpus=8, ram_gb=2))
-        vm = host.addNode(ptVM('vm1', virt_type='KVM VM'))
+        vm = host.addNode(ptVM('vm1', virt_type='KVM VM', disk_iops=6000, disk_mbps=145))
         vm.addNode(ptComponent('db', version='1.2'))
+        saved_vm = json.loads(saved.toJson())['env_nodes'][0]['children'][0]
+        self.assertEqual((saved_vm['disk_iops'], saved_vm['disk_mbps']), (6000, 145))
+        self.assertNotIn('disk_iops', saved_vm['children'][0])  # no limit is not sent
+        with self.assertRaisesRegex(AssertionError, 'disk_iops'):
+            ptVM('vm2', disk_iops='fast')
         saved.addTest(ptTest('t1', group='g', category='c', scores=[1.5, 2.5], begin=begin, end=end, duration_sec=5))
         saved.addTest(ptTest('t2', group='g', scores=[3], less_better=True, status='FAILED'))
         saved.planTests('t1', ['c', 'd'], group='g')
@@ -407,7 +412,8 @@ class ClientTest(unittest.TestCase):
         loaded_host = suite.env_nodes[0]
         self.assertEqual((type(loaded_host), loaded_host.name, loaded_host.model, loaded_host.cpus, loaded_host.ram_mb),
                          (ptHost, 'h1', 'M1', 8, 2048))
-        self.assertEqual([(n.name, n.node_type) for n in loaded_host.children], [('vm1', 'KVM VM')])
+        self.assertEqual([(n.name, n.node_type, n.disk_iops, n.disk_mbps) for n in loaded_host.children],
+                         [('vm1', 'KVM VM', 6000, 145)])
         self.assertEqual([(n.name, n.version) for n in loaded_host.children[0].children], [('db', '1.2')])
         # The server is the one of this suite
         self.assertEqual(suite.pt_server.url, 'http://127.0.0.1:%d' % self.server.server_port)
