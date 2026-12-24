@@ -141,6 +141,34 @@ sends all the results again:
 suite.upload(must_succeed=False)
 ```
 
+### Create the load with k6
+
+`ptK6` runs a [k6](https://k6.io) script on this computer, or in a running container with
+`ptK6(..., container="client", container_results_dir="/results")`:
+
+```
+from perftrackerlib.load.k6 import ptK6
+
+ptK6.copyHelper("k6")  # k6/pt.js
+k6 = ptK6("/tmp/results", scripts_dir="k6")
+run = k6.run("get.js", "get-8-workers", url="http://localhost/", workers=8, seconds=10)
+suite.addTest(ptTest("GET", category="8 workers", metrics="ms, p95", less_better=True, cmdline=run.cmdline,
+                     scores=[run.get("http_req_duration", "p(95)")], begin=run.begin, end=run.end))
+```
+
+The script gets the parameters in upper case, for example `__ENV.WORKERS`. The helper `pt.js` has what most scripts need:
+
+| Function | What it does |
+|---|---|
+| `handleSummary` | Writes the results for `ptK6`. Every script has to export it: `export { handleSummary } from './pt.js';` |
+| `measured(run)` | Calls `run()`. `run.begin` and `run.end` in Python are the first start and the last end of all workers |
+| `repeat(run, {seconds, loops, workers, warmup})` | Calls `run(true)` for this time or number of loops, after a warm-up with `run(false)` |
+| `share(total, workers)` | The part of the total work for this worker |
+| `TREND_STATS` | For `summaryTrendStats` in the options of the script |
+
+`run.cmdline` hides the parameters that look like secrets by their name, such as `token` or `password`.
+See `examples/pt_suite_example_k6.py`.
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case

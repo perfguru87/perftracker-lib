@@ -11,6 +11,7 @@ from execute import execute
 libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/heartbeat.py", 0),
         ("perftrackerlib/live_results.py", 0),
+        ("perftrackerlib/load/k6.py", 0),
         ("perftrackerlib/helpers/tee.py", 100),
         ("perftrackerlib/helpers/ptshell.py", 50),
         ("perftrackerlib/helpers/decorators.py", 75),
@@ -81,7 +82,7 @@ def test_all():
     for lib, _ in libs:
         test_one("pycodestyle %s \"%s\"" % (csopts, os.path.join(root, lib)))
 
-    test_one("\"%s\" -m unittest test_heartbeat test_client" % sys.executable)
+    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:

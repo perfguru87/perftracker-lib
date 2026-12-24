@@ -86,7 +86,7 @@ setup(
     #        'sample': ['package_data.dat'],
     #    },
     package_data={
-        '': ['helpers/timeline/*.js', 'helpers/timeline/*.css'],
+        '': ['helpers/timeline/*.js', 'helpers/timeline/*.css', 'load/*.js'],
     },
     scripts=['tools/pt-suite-uploader.py', 'tools/pt-artifact-ctl.py']
 )
