@@ -1,0 +1,149 @@
+#!/usr/bin/env python
+
+"""
+Sends the results of a suite, and what the computers did during its tests, to the dashboards of Grafana that come with
+the perftracker server. Adds the links to these dashboards to the job and to its tests.
+
+    metrics = ptRunMetrics(suite, "http://localhost:8031", "http://localhost:8032/grafana")
+    metrics.start()
+    for size in 1000, 2000, 3000:
+        test = ptTest("Search", category="%d rows" % size, ..., begin=begin, end=end)
+        metrics.addStep("Search", size, begin, end)
+        metrics.addTest(test, "Search", size)
+        suite.addTest(test)
+    metrics.sendUsage()
+    metrics.stop()
+    suite.upload()
+
+A step is one time of load. It can give several tests, for example a rate and a latency. The size is the X axis of the
+charts in Grafana, for example the size of the tested data.
+"""
+
+__author__ = "perfguru87@gmail.com"
+__copyright__ = "Copyright 2026, The PerfTracker project"
+__license__ = "MIT"
+
+import datetime
+import logging
+import time
+from urllib.parse import urlencode
+
+from perftrackerlib.metrics import usage
+from perftrackerlib.metrics.victoria import ptVictoriaMetrics
+
+# The dashboards of the perftracker server: the whole run over time, and one chart with the size as the X axis
+RUN_DASHBOARD = 'perf-run'
+CHART_DASHBOARD = 'perf-chart'
+# The server shows a link of a test with this name as an icon of the chart
+CHART_LINK = 'Grafana chart'
+# A short test has few points, so its link also shows what was before and after
+MARGIN = datetime.timedelta(seconds=15)
+# The last samples of the containers are on their way
+SAMPLES_DELAY_SEC = 3
+
+
+class ptRunMetrics:
+    def __init__(self, suite, metrics_url, grafana_url, containers=None, disk_path=None):
+        """
+        Create it after suite.handleOptions(), because the options can change the uuid of the job.
+
+        metrics_url - VictoriaMetrics, None to do nothing at all
+        grafana_url - for the links: 'http://localhost:8032/grafana'
+        containers  - see usage.charts(). The dashboard of the whole run knows only the default ones
+        disk_path   - see ptHostSampler
+        """
+        self.run_id = str(suite.uuid)[:8]
+        self.victoria = ptVictoriaMetrics(metrics_url, {'run': self.run_id}) if metrics_url else None
+        self._suite = suite
+        self._grafana_url = (grafana_url or '').rstrip('/')
+        self._containers = containers
+        self._disk_path = disk_path
+        self._sampler = None
+        self._dashboards = {}
+        self._steps = []
+
+    def start(self, dashboards=None):
+        """
+        Adds the run to the filter of the dashboards, and starts to send the load of this computer.
+
+        dashboards - more dashboards for the links of the job: {'Grafana: my product': 'uid of the dashboard'}
+        """
+        if not self.victoria:
+            return
+        self._dashboards = {'Grafana': RUN_DASHBOARD}
+        self._dashboards.update(dashboards or {})
+        self.victoria.send('perf_run', 1, {
+            'suite': self._suite.suite_name, 'title': '%s (%s)' % (self._suite.job_title, self.run_id)}, self._now())
+        self.updateLinks()
+        try:
+            from perftrackerlib.metrics.host import ptHostSampler
+        except ImportError:
+            logging.warning("the load of this computer is not measured, run: pip install 'perftrackerlib[perf]'")
+            return
+        self._sampler = ptHostSampler(self.victoria, self._disk_path)
+        self._sampler.start()
+
+    def stop(self):
+        if self._sampler:
+            self._sampler.stop()
+            self._sampler = None
+
+    def addStep(self, name, size, begin, end):
+        """The load ran between these two moments (datetime). The dashboard of the whole run shows a marker there"""
+        if not self.victoria:
+            return
+        # The value is the exact time, for the marker
+        self.victoria.send('perf_step', int(begin.timestamp() * 1000), {'step': name, 'size': size}, begin)
+        self._steps.append((name, size, begin, end))
+
+    def addTest(self, test, step, size, score=None):
+        """
+        Sends the result of a test, and adds the links to the test. Call it before suite.addTest().
+
+        step  - name of its step
+        score - by default it is the average of the scores of the test, but they are rounded
+        """
+        if not self.victoria:
+            return
+        if score is None:
+            score = sum(test.scores) / len(test.scores)
+        errors = len(test.errors) if isinstance(test.errors, list) else test.errors or 0
+        chart = '%s, %s' % (test.tag, test.metrics)
+        labels = {'suite': self._suite.suite_name, 'group': test.group or '', 'chart': chart, 'step': step,
+                  'size': size}
+        self.victoria.trySend(''.join(self.victoria.line(metric, value, labels, test.end)
+                                      for metric, value in (('perf_result', score), ('perf_errors', errors))))
+        test.links['Grafana'] = self.link(RUN_DASHBOARD, test.begin - MARGIN, test.end + MARGIN)
+        test.links[CHART_LINK] = self.link(CHART_DASHBOARD, **{'var-chart': chart})
+
+    def sendUsage(self):
+        """
+        Sends what the containers and this computer did during the steps since the last call. It takes several seconds,
+        and must not run during a test, so call it from time to time between the tests
+        """
+        steps, self._steps = self._steps, []
+        if not steps:
+            return
+        time.sleep(SAMPLES_DELAY_SEC)
+        for name, size, begin, end in steps:
+            self.victoria.trySend(''.join(
+                self.victoria.line('perf_usage', value, {
+                    'step': name, 'size': size, 'panel': chart.title, 'series': series.name}, end)
+                for chart, series, value in usage.measure(self.victoria, self.run_id, begin, end, self._containers)))
+
+    def updateLinks(self):
+        """The links of the job show the time from its begin until now. Call it before suite.upload()"""
+        for title, dashboard in self._dashboards.items():
+            self._suite.addLink(title, self.link(dashboard, self._suite.begin, self._now() + MARGIN))
+
+    def link(self, dashboard, begin=None, end=None, **parameters):
+        """The link to a dashboard of this run"""
+        query = {'var-run': self.run_id}
+        query.update(parameters)
+        if begin:
+            query.update({'from': int(begin.timestamp() * 1000), 'to': int(end.timestamp() * 1000)})
+        return '%s/d/%s?%s' % (self._grafana_url, dashboard, urlencode(query))
+
+    @staticmethod
+    def _now():
+        return datetime.datetime.now(datetime.timezone.utc)

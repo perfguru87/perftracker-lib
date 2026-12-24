@@ -77,7 +77,10 @@ setup(
     # dependencies). You can install these using the following syntax,
     # for example:
     # $ pip install -e .[dev,test]
-    extras_require={'test': ['pycodestyle', 'coverage'], },
+    extras_require={
+        'perf': ['psutil'],  # perftrackerlib.metrics.host
+        'test': ['pycodestyle', 'coverage', 'psutil'],
+    },
 
     # If there are data files included in your packages that need to be
     # installed, specify them here.  If using Python 2.6 or less, then these

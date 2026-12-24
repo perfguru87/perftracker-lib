@@ -1,0 +1,197 @@
+#!/usr/bin/env python
+
+"""Checks what ptRunMetrics and ptHostSampler send to a fake VictoriaMetrics, and what they read from it"""
+
+import datetime
+import json
+import re
+import sys
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+import requests
+
+from perftrackerlib.client import ptSuite, ptTest
+from perftrackerlib.metrics import run, usage
+from perftrackerlib.metrics.host import ptHostSampler
+from perftrackerlib.metrics.victoria import ptVictoriaMetrics
+
+BEGIN = datetime.datetime(2026, 1, 2, 3, 4, 5, 500000, datetime.timezone.utc)
+END = BEGIN + datetime.timedelta(seconds=10)
+BEGIN_MS, END_MS = 1767323045500, 1767323055500
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _answer(self, data):
+        body = json.dumps(data).encode()
+        self.send_response(self.server.code)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        query = parse_qs(urlsplit(self.path).query)
+        self.server.queries.append(query)
+        value = self.server.value(query['query'][0])
+        self._answer({'data': {'result': [] if value is None else [{'value': [0, value]}]}})
+
+    def do_POST(self):
+        self.server.lines += self.rfile.read(int(self.headers['Content-Length'])).decode().splitlines()
+        self._answer({})
+
+    def log_message(self, *args):
+        pass
+
+
+class MetricsTest(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.lines, self.server.queries, self.server.code = [], [], 200
+        self.server.value = lambda query: '1.5'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = 'http://127.0.0.1:%d' % self.server.server_port
+        self.suite = ptSuite(job_title='My job', suite_name='my suite', heartbeat=False,
+                             uuid1='11111111-2222-11e8-85cb-8c85907924aa')
+        patch = mock.patch.object(run, 'SAMPLES_DELAY_SEC', 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def metrics(self, **kwargs):
+        return run.ptRunMetrics(self.suite, self.url, 'http://grafana/', **kwargs)
+
+    def link(self, url):
+        url = urlsplit(url)
+        return url.path, {key: value for key, (value,) in parse_qs(url.query).items()}
+
+    # ptVictoriaMetrics
+
+    def test_line(self):
+        victoria = ptVictoriaMetrics(self.url, {'run': 'r1'})
+        self.assertEqual(victoria.line('m', 1.5), 'm{run="r1"} 1.5\n')
+        self.assertEqual(victoria.line('m', 1, {'a': 'x"\\é\n', 'size': 5}, BEGIN),
+                         'm{run="r1",a="x\\"\\\\é\\n",size="5"} 1 %d\n' % BEGIN_MS)
+
+    def test_query(self):
+        victoria = ptVictoriaMetrics(self.url)
+        self.assertEqual(victoria.query('up', END), 1.5)
+        self.assertEqual(self.server.queries[0]['time'], ['1767323055.500'])
+        for value in (None, 'NaN', '+Inf'):
+            self.server.value = lambda query: value
+            self.assertIsNone(victoria.query('up', END))
+
+    def test_failures(self):
+        self.server.code = 500
+        victoria = ptVictoriaMetrics(self.url)
+        with self.assertLogs(level='WARNING'):
+            self.assertFalse(victoria.trySend('m 1\n'))
+        with self.assertRaises(requests.exceptions.RequestException):
+            victoria.query('up', END)
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(usage.measure(victoria, 'r1', BEGIN, END), [])
+
+    # ptRunMetrics
+
+    def test_run(self):
+        metrics = self.metrics()
+        with mock.patch('perftrackerlib.metrics.host.ptHostSampler') as sampler:
+            metrics.start({'Grafana: my product': 'my-product'})
+            metrics.stop()
+        sampler.return_value.start.assert_called_once_with()
+        sampler.return_value.stop.assert_called_once_with()
+        self.assertRegex(self.server.lines[0],
+                         r'^perf_run{run="11111111",suite="my suite",title="My job \(11111111\)"} 1 \d+$')
+        self.assertEqual(list(self.suite.links), ['Grafana', 'Grafana: my product'])
+        path, query = self.link(self.suite.links['Grafana: my product'])
+        self.assertEqual((path, query['var-run']), ('/d/my-product', '11111111'))
+        self.assertGreater(int(query['to']), int(query['from']))
+
+    def test_step_and_test(self):
+        metrics = self.metrics()
+        metrics.addStep('Search', 1000, BEGIN, END)
+        test = ptTest('Search', group='g', category='1000 rows', metrics='ms', scores=[1234.56], errors=['a', 'b'],
+                      begin=BEGIN, end=END)
+        metrics.addTest(test, 'Search', 1000, score=1234.56)
+        labels = '{run="11111111",suite="my suite",group="g",chart="Search, ms",step="Search",size="1000"}'
+        self.assertEqual(self.server.lines, [
+            'perf_step{run="11111111",step="Search",size="1000"} %d %d' % (BEGIN_MS, BEGIN_MS),
+            'perf_result%s 1234.56 %d' % (labels, END_MS), 'perf_errors%s 2 %d' % (labels, END_MS)])
+        self.assertEqual(self.link(test.links['Grafana']), ('/d/perf-run', {
+            'var-run': '11111111', 'from': str(BEGIN_MS - 15000), 'to': str(END_MS + 15000)}))
+        self.assertEqual(self.link(test.links['Grafana chart']), ('/d/perf-chart', {
+            'var-run': '11111111', 'var-chart': 'Search, ms'}))
+
+    def test_usage(self):
+        self.server.value = lambda query: '2' if 'container_cpu_user' in query and 'web' in query else None
+        metrics = self.metrics(containers={'web server': 'name="web"'})
+        metrics.addStep('Search', 1000, BEGIN, END)
+        self.server.lines.clear()
+        metrics.sendUsage()
+        labels = '{run="11111111",step="Search",size="1000",panel="CPU: web server",series="user"}'
+        self.assertEqual(self.server.lines, ['perf_usage%s 2.0 %d' % (labels, END_MS)])
+        self.assertIn({'quantile_over_time(0.95, (sum(rate(container_cpu_user_seconds_total{run="11111111",name="web"}'
+                       '[1s])))[9000ms:500ms])'}, [set(query['query']) for query in self.server.queries])
+        self.server.queries.clear()
+        metrics.sendUsage()  # only the new steps
+        self.assertEqual(self.server.queries, [])
+
+    def test_no_metrics(self):
+        metrics = run.ptRunMetrics(self.suite, None, None)
+        test = ptTest('Search', scores=[1])
+        metrics.start()
+        metrics.addStep('Search', 1000, BEGIN, END)
+        metrics.addTest(test, 'Search', 1000)
+        metrics.sendUsage()
+        metrics.updateLinks()
+        metrics.stop()
+        self.assertEqual((self.suite.links, test.links), ({}, {}))
+
+    def test_no_psutil(self):
+        metrics = self.metrics()
+        with mock.patch.dict(sys.modules, {'perftrackerlib.metrics.host': None}):
+            with self.assertLogs(level='WARNING') as logs:
+                metrics.start()
+        self.assertIn('perftrackerlib[perf]', logs.output[0])
+        metrics.stop()
+
+    # The list of charts
+
+    def test_charts(self):
+        charts = usage.charts(usage.Expressions('r1', '1s'))
+        titles = [chart.title for chart in charts]
+        self.assertEqual(len(titles), len(set(titles)))  # the dashboards find the usage by the title
+        self.assertIn('CPU: server', titles)
+        charts = usage.charts(usage.Expressions('r1', '1s'), {'web': 'name="web"'})
+        self.assertEqual([chart.title for chart in charts if chart.row == 'web'],
+                         ['CPU: web', 'Memory: web', 'Disk traffic: web', 'Network: web'])
+        self.assertFalse([chart for chart in charts if 'perf_server' in str(chart)])
+
+    # ptHostSampler
+
+    def test_sampler(self):
+        sampler = ptHostSampler(ptVictoriaMetrics(self.url, {'run': 'r1'}))
+        sampler.start()
+        time.sleep(0.8)
+        sampler.stop()
+        names = {re.match(r'(\w+){run="r1"[^}]*} [\d.e+]+$', line).group(1) for line in self.server.lines}
+        self.assertLessEqual({'perf_host_cpu_seconds_total', 'perf_host_cpus', 'perf_host_memory_used_bytes'}, names)
+        self.assertEqual(sum('perf_host_cpus' in line for line in self.server.lines), 2)
+
+    def test_sampler_goes_on_after_an_error(self):
+        self.server.code = 500
+        with self.assertLogs(level='WARNING') as logs:
+            sampler = ptHostSampler(ptVictoriaMetrics(self.url))
+            sampler.start()
+            time.sleep(0.8)
+            sampler.stop()
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(sum('perf_host_cpus' in line for line in self.server.lines), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()
