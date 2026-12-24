@@ -228,7 +228,8 @@ class HeartbeatTest(unittest.TestCase):
         # Each change is reported at once, not after the interval
         first, started, named, finished = [data['current_test'] for data in self.reports()][:4]
         self.assertEqual((first, finished), (None, None), self.output)
-        self.assertEqual((started['tag'], started['group'], started['category'], started['cmdline']), ('t', 'g', '1', ''))
+        self.assertEqual((started['tag'], started['group'], started['category'], started['cmdline']),
+                         ('t', 'g', '1', ''))
         self.assertEqual((named['cmdline'], named['begin']), ('run', started['begin']))
 
     def test_executed_test(self):
