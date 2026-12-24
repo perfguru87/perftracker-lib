@@ -112,11 +112,25 @@ the identifiers of the hardware, only a hash that is the same for all runs on th
 goes on with a warning.
 
 On macOS, on Windows, and with Docker Desktop, containers run in a virtual machine, and can use only its CPUs and memory. If
-the tests run in containers, show this machine in the job. It is linked to the host too:
+the tests run in containers, add this machine to the host, and the containers to the machine. The server shows all layers
+with their limits:
 
 ```
-suite.addNode(ptVM.localDocker(host) or host)
+machine = ptVM.localDocker(host, nested=True)       # None if Docker has no virtual machine
+docker = host.addNode(machine) if machine else host
+database = docker.addNode(ptVM("my_suite_database", virt_type="Docker container", cpus=2, ram_gb=8,
+                               software={"PostgreSQL": "18.7"}))
 ```
+
+`software` is what is installed on a node, with the versions. A file can belong to a node, for example the configuration
+of its database. The server offers to download it next to the node:
+
+```
+suite.attachFile("/tmp/postgresql.conf", "Settings of PostgreSQL", node=database)
+```
+
+Give the containers of a suite their own names, as `my_suite_database`: then the containers of two suites can exist
+together.
 
 ### Attach a file to the job
 
@@ -171,9 +185,11 @@ See `examples/pt_suite_example_k6.py`.
 
 ### Show the results and the load of the computers in Grafana
 
-The PerfTracker server comes with VictoriaMetrics, Grafana, and two dashboards: `perf-run` shows a whole run over time, and
-`perf-chart` one chart of the results, with the CPU, memory, disk and network during its tests. `ptRunMetrics` sends them
-the data, and adds the links to the job and to its tests:
+The PerfTracker server comes with VictoriaMetrics, Grafana, and three dashboards: `perf-run` shows a whole run over time,
+`perf-chart` one chart of the results, with the CPU, memory, disk and network during its tests, and `perf-env` only the
+environment: the load of the client, the server and the database, with the used part of their limits. It shows which of
+them is saturated. `ptRunMetrics` sends them the data, and adds the links to the job and to its tests. Add the nodes of the
+job before `start()`: it sends their CPUs, memory and limits of the disk for `perf-env`.
 
 ```
 from perftrackerlib.metrics.run import ptRunMetrics
@@ -194,8 +210,8 @@ suite.upload()
 - It measures the load of the computer that runs the suite, for that install `perftrackerlib[perf]`
 - The load of containers and of PostgreSQL has to come from cAdvisor, node-exporter and postgres-exporter, with the label
   `run` that has the value of `metrics.run_id`. The charts are empty without them. The dashboards know the containers
-  `perf_client`, `perf_server` and `perf_database`. If you have other ones, see `containers` in
-  `perftrackerlib/metrics/usage.py`
+  with the names that end with `perf_client`, `perf_server` and `perf_database`, for example `my_suite_perf_server`. If
+  you have other ones, see `containers` in `perftrackerlib/metrics/usage.py`
 - If VictoriaMetrics is down, the suite goes on with warnings
 
 ### Find out what gets slower when the data grows

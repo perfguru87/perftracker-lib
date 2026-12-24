@@ -34,6 +34,10 @@ from perftrackerlib.metrics.victoria import ptVictoriaMetrics
 # The dashboards of the perftracker server: the whole run over time, and one chart with the size as the X axis
 RUN_DASHBOARD = 'perf-run'
 CHART_DASHBOARD = 'perf-chart'
+# The load of each node of the environment and the used part of its limits. The server shows this link of a job next
+# to its environment
+ENV_DASHBOARD = 'perf-env'
+ENV_LINK = 'Grafana: environment'
 # The server shows a link of a test with this name as an icon of the chart
 CHART_LINK = 'Grafana chart'
 # A short test has few points, so its link also shows what was before and after
@@ -70,10 +74,11 @@ class ptRunMetrics:
         """
         if not self.victoria:
             return
-        self._dashboards = {'Grafana': RUN_DASHBOARD}
+        self._dashboards = {'Grafana': RUN_DASHBOARD, ENV_LINK: ENV_DASHBOARD}
         self._dashboards.update(dashboards or {})
         self.victoria.send('perf_run', 1, {
             'suite': self._suite.suite_name, 'title': '%s (%s)' % (self._suite.job_title, self.run_id)}, self._now())
+        self._sendLimits()
         self.updateLinks()
         try:
             from perftrackerlib.metrics.host import ptHostSampler
@@ -82,6 +87,22 @@ class ptRunMetrics:
             return
         self._sampler = ptHostSampler(self.victoria, self._disk_path)
         self._sampler.start()
+
+    def _sendLimits(self):
+        """
+        The CPUs, the memory and the limits of the disk of all nodes of the job, so add the nodes before start(). The
+        dashboard of the environment shows the load of a node as a part of them
+        """
+        def limits(node):
+            found = {'cpu': node.cpus, 'memory': (node.ram_mb or 0) * 2 ** 20, 'disk_iops': node.disk_iops,
+                     'disk_bps': (node.disk_mbps or 0) * 10 ** 6}
+            lines = [self.victoria.line('perf_limit', value, {'node': node.name, 'resource': resource}, self._now())
+                     for resource, value in found.items() if value and node.name]
+            return lines + [line for child in node.children for line in limits(child)]
+
+        lines = [line for node in self._suite.env_nodes for line in limits(node)]
+        if lines:
+            self.victoria.trySend(''.join(lines))
 
     def stop(self):
         if self._sampler:

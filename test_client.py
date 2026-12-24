@@ -102,6 +102,34 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(files[0][0], files[1][0])
         self.assertNotEqual(files[0][0], files[2][0])
 
+    def test_attach_file_of_a_node(self):
+        database = ptVM('database', virt_type='Docker container', software={'PostgreSQL': '18.7'})
+        self.suite.addNode(ptHost('mac')).addNode(database)
+        self.suite.attachFile(self.file('postgresql.conf', 'a = 1'), 'Settings', node=database)
+        self.suite.attachFile(self.file('postgresql.conf', 'job'))  # the same name, but of the job: another file
+        self.suite.attachFile(self.file('postgresql.conf', 'a = 2'), 'Settings', node=database)
+        files = self.uploaded_files()
+        self.assertEqual([json.loads(form['linked_uuids']) for _, form in files],
+                         [[str(database.uuid)], [str(self.suite.uuid)], [str(database.uuid)]])
+        self.assertEqual(files[0][0], files[2][0])
+        self.assertNotEqual(files[0][0], files[1][0])
+
+    def test_software_of_a_node(self):
+        node = json.loads(json.dumps(ptVM('db', software={'PostgreSQL': '18.7'}), cls=ptJsonEncoder))
+        self.assertEqual(node['software'], {'PostgreSQL': '18.7'})
+        self.assertNotIn('software', json.loads(json.dumps(ptVM('db'), cls=ptJsonEncoder)))  # for the old servers
+        for bad in ({'PostgreSQL': 18}, {1: '2'}):
+            self.assertRaises(AssertionError, ptVM, 'db', software=bad)
+
+    def test_number_of_a_test(self):
+        """The server shows the charts in the order of these numbers, so a suite can choose the order."""
+        suite = ptSuite(suite_name='s')
+        first, chosen, next_one = ptTest('a', scores=[1]), ptTest('b', scores=[1]), ptTest('c', scores=[1])
+        chosen.seq_num = 500
+        for test in (first, chosen, next_one):
+            suite.addTest(test)
+        self.assertEqual([test.seq_num for test in suite.tests], [1, 500, 501])
+
     def test_attach_long_names(self):
         self.suite.attachFile(self.file('a.txt', ''), 'd' * 300, filename='f' * 200 + '.txt')
         (_, form), = self.uploaded_files()
@@ -188,6 +216,10 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(vm.hw_uuid, '11111111-2222-11e8-85cb-8c85907924aa')
         vm = self.local_docker(info, name='My VM', ram_gb=1)
         self.assertEqual((vm.name, vm.ram_mb), ('My VM', 1024))
+        # Inside of the host it does not repeat the host
+        vm = self.local_docker(info, nested=True)
+        self.assertEqual((vm.name, vm.cpus, vm.ram_mb, vm.cpu_info, hasattr(vm, 'hw_uuid')),
+                         ('colima', 8, 16384, None, False))
 
     def test_docker_without_a_vm(self):
         for info in ({'Name': platform.node(), 'NCPU': 8}, {'Name': '', 'ServerErrors': ['no daemon']}, b''):

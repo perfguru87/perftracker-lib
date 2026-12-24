@@ -170,6 +170,41 @@ class GrowthTest(unittest.TestCase):
         self.assertIn("step 'write 1': db was out of memory, web does not", logs.output[0])
         self.assertEqual([test.errors for test in suite.suite.tests], [2, 2, 0])
 
+    def test_order_of_charts(self):
+        """All charts of a group are together, also if a step gives results of several groups"""
+        class Mixed(Write):
+            def steps(self, options, size):
+                for name in ('a', 'b'):
+                    charts = [('rate', name), ('latency', name)]
+                    yield ptStep(name, functools.partial(self.results, charts), charts)
+
+            @staticmethod
+            def results(charts):
+                return [ptResult(group, tag, 1, 'ms') for group, tag in charts]
+
+        suite = self.suite('--target', '20')
+        suite.run([Mixed(self.log)])
+        tests = sorted(suite.suite.tests, key=lambda test: test.seq_num)
+        self.assertEqual([(test.group, test.tag) for test in tests[::2]],
+                         [('rate', 'a'), ('rate', 'b'), ('latency', 'a'), ('latency', 'b')])
+        self.assertEqual([test.category for test in tests], ['0 rows', '10 rows'] * 4)
+        self.assertEqual(len({test.seq_num for test in tests}), 8)
+
+    def test_deletes(self):
+        class Delete(Read):
+            def __init__(self, count):
+                self.count = count
+
+            def grows(self, options):
+                return -self.count
+
+        suite = self.suite('--target', '10')
+        with mock.patch.object(suite.suite, 'planTests') as plan:
+            suite.run([Write(self.log), Delete(5)])
+        self.assertEqual(plan.call_args_list[0][0][1], ['0 rows', '5 rows'])
+        with self.assertRaisesRegex(ValueError, 'never end'):
+            self.suite().run([Write(self.log), Delete(10)])
+
     def test_other_charts(self):
         class Wrong(Write):
             def steps(self, options, size):
@@ -229,17 +264,22 @@ class GrowthTest(unittest.TestCase):
     # The description of the job
 
     def test_describe(self):
-        for docker, machine, node in ((False, 'vm', 'host'), (True, 'vm', 'vm'), (True, None, 'host')):
+        vm = growth.ptVM('colima', virt_type='Docker VM')
+        for docker, machine, node in ((False, vm, 'host'), (True, vm, 'vm'), (True, None, 'host')):
             suite = self.suite(workers=[1, 2])
             suite.suite.registerHost, suite.suite.addNode = mock.Mock(), mock.Mock(side_effect=lambda node: node)
             host = ptHost('host')
             with mock.patch.object(growth.ptHost, 'local', return_value=host) as local, \
-                    mock.patch.object(growth.ptVM, 'localDocker', return_value=machine):
+                    mock.patch.object(growth.ptVM, 'localDocker', return_value=machine) as local_docker:
                 added = suite.describe('product', 'v1', params={'storage': 'x'}, docker=docker)
-            self.assertEqual(added, host if node == 'host' else 'vm')
+            # The job always has the computer, and the virtual machine of Docker is inside of it
+            self.assertEqual(added, host if node == 'host' else vm)
+            self.assertEqual(host.children, [vm] if node == 'vm' else [])
+            if docker:
+                local_docker.assert_called_once_with(host, nested=True)
             local.assert_called_once_with(params='storage=x, batch=10, workers=[1, 2]')
             suite.suite.registerHost.assert_called_once_with(host)
-            suite.suite.addNode.assert_called_once_with(host if node == 'host' else 'vm')
+            suite.suite.addNode.assert_called_once_with(host)
             self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v1'))
 
     def test_profiles(self):

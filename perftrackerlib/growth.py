@@ -13,7 +13,7 @@ two runs always have the same X axis.
     suite = ptGrowthSuite("My suite", unit="rows", batch=1000, target=10000, workers=[1, 8])
 
     class Insert:
-        def grows(self, options):         # how many rows it adds, 0 if it only reads
+        def grows(self, options):         # how many rows it adds, 0 if it leaves them as they are
             return options.batch
 
         def steps(self, options, size):   # the size is the planned number of rows before the test
@@ -110,6 +110,10 @@ class ptStep:
     description: str = ""
 
 
+# More rounds than any run has. The number of a test in the job is the number of its chart and of its point
+MAX_ROUNDS = 100000
+
+
 class ptGrowthSuite:
     """
     Runs the tests in rounds, and reports to PerfTracker. A test is any object with:
@@ -152,6 +156,8 @@ class ptGrowthSuite:
         self._metrics = None
         self._after_round = None
         self._problems = None
+        self._ranks = {}  # {chart: its place in the job}
+        self._points = {}  # {place: number of results}
         self._current = None
         self._upload_failed = False
         self._done = self._total = 0
@@ -216,10 +222,12 @@ class ptGrowthSuite:
                      its jobs after the first parameter that differs
         dashboards - more dashboards of Grafana for the links of the job: {'Grafana: my product': 'its uid'}
         docker     - True if the tested product runs in Docker on this computer. If Docker has a virtual machine, then
-                     the job shows this machine, because the tests can use only its CPUs and memory
+                     the job shows this machine inside of the computer, because the tests can use only its CPUs and
+                     memory
 
         With profiles, the job also gets the containers with their limits, and the name of the profile in its title.
-        Returns the node of the job, for example to add other nodes to it
+        Returns the node that has the containers: the virtual machine of Docker or the computer. Add other nodes to it,
+        or set the `software` of its children
         """
         # The command line is stronger, see --pt-product-name and --pt-product-version
         self.suite.product_name = self.suite.product_name or product
@@ -239,9 +247,13 @@ class ptGrowthSuite:
         text = ', '.join('%s=%s' % item for item in settings.items())
         computer = ptHost.local(params=text)
         self.suite.registerHost(computer)
+        # All layers are in the job: the computer, the virtual machine of Docker if there is one, and the containers
         # PerfTracker shows the topology next to the number of CPUs, and the model of the CPU says more there
-        machine = ptVM.localDocker(computer, params=text, cpus_topology=computer.cpu_info) if docker else None
-        node = self.suite.addNode(machine or computer)
+        computer.cpus_topology = computer.cpu_info or computer.cpus_topology
+        node = self.suite.addNode(computer)
+        machine = ptVM.localDocker(computer, nested=True) if docker else None
+        if machine:
+            node = computer.addNode(machine)
         if self.profile:
             self.profile.addNodes(node, self._container_names)
         self._dashboards = dashboards or {}
@@ -321,8 +333,9 @@ class ptGrowthSuite:
         Goes through the whole run without any load, and tells PerfTracker the X axis of every chart.
         Returns the rounds, each one is a list of (test, size of the data before it, step)
         """
-        if not any(test.grows(self.options) > 0 for test in tests):
-            raise ValueError("no test adds data, the suite would never end")
+        # A test that deletes data has a negative number. A round as a whole must add data
+        if sum(test.grows(self.options) for test in tests) <= 0:
+            raise ValueError("the tests of a round do not add data in total, the suite would never end")
         rounds, categories, size = [], {}, 0
         while size < self.options.target:
             steps = []
@@ -337,6 +350,11 @@ class ptGrowthSuite:
             rounds.append(steps)
         for (group, tag), names in categories.items():
             self.suite.planTests(tag, names, group=group)
+        # The server shows the charts in the order of their first tests. A step can give results of several groups, so
+        # without this their charts would be mixed. The groups are in the order of their first chart
+        groups = list(dict.fromkeys(group for group, _ in categories))
+        charts = sorted(categories, key=lambda chart: groups.index(chart[0]))
+        self._ranks = {chart: rank for rank, chart in enumerate(charts, 1)}
         return rounds
 
     def _category(self, size):
@@ -401,6 +419,10 @@ class ptGrowthSuite:
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
             description=result.description, cmdline=result.cmdline)
+        rank = self._ranks.get((result.group, result.tag))
+        if rank:
+            self._points[rank] = self._points.get(rank, 0) + 1
+            test.seq_num = rank * MAX_ROUNDS + self._points[rank]
         self._metrics.addTest(test, step.name, size, score=result.score)
         self.suite.addTest(test)
 
