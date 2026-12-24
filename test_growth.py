@@ -229,17 +229,22 @@ class GrowthTest(unittest.TestCase):
     # The description of the job
 
     def test_describe(self):
-        for docker, machine, node in ((False, 'vm', 'host'), (True, 'vm', 'vm'), (True, None, 'host')):
+        vm = growth.ptVM('colima', virt_type='Docker VM')
+        for docker, machine, node in ((False, vm, 'host'), (True, vm, 'vm'), (True, None, 'host')):
             suite = self.suite(workers=[1, 2])
             suite.suite.registerHost, suite.suite.addNode = mock.Mock(), mock.Mock(side_effect=lambda node: node)
             host = ptHost('host')
             with mock.patch.object(growth.ptHost, 'local', return_value=host) as local, \
-                    mock.patch.object(growth.ptVM, 'localDocker', return_value=machine):
+                    mock.patch.object(growth.ptVM, 'localDocker', return_value=machine) as local_docker:
                 added = suite.describe('product', 'v1', params={'storage': 'x'}, docker=docker)
-            self.assertEqual(added, host if node == 'host' else 'vm')
+            # The job always has the computer, and the virtual machine of Docker is inside of it
+            self.assertEqual(added, host if node == 'host' else vm)
+            self.assertEqual(host.children, [vm] if node == 'vm' else [])
+            if docker:
+                local_docker.assert_called_once_with(host, nested=True)
             local.assert_called_once_with(params='storage=x, batch=10, workers=[1, 2]')
             suite.suite.registerHost.assert_called_once_with(host)
-            suite.suite.addNode.assert_called_once_with(host if node == 'host' else 'vm')
+            suite.suite.addNode.assert_called_once_with(host)
             self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v1'))
 
     def test_profiles(self):

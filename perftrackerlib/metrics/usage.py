@@ -22,11 +22,12 @@ from dataclasses import dataclass
 
 import requests
 
-# The names of the containers that the dashboard of a whole run knows
+# The names of the containers that the dashboard of a whole run knows. Each suite has its own ones, so that the
+# containers of two suites can exist together: `event_broker_perf_client`. The metrics of a run have only its containers
 CONTAINERS = {
-    "client": 'name="perf_client"',
-    "server": 'name="perf_server"',
-    "database": 'name="perf_database"',
+    "client": 'name=~"(.+_)?perf_client"',
+    "server": 'name=~"(.+_)?perf_server"',
+    "database": 'name=~"(.+_)?perf_database"',
     "PerfTracker, all containers": 'name=~"perftracker_.+"',
 }
 

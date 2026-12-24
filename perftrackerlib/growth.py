@@ -216,10 +216,12 @@ class ptGrowthSuite:
                      its jobs after the first parameter that differs
         dashboards - more dashboards of Grafana for the links of the job: {'Grafana: my product': 'its uid'}
         docker     - True if the tested product runs in Docker on this computer. If Docker has a virtual machine, then
-                     the job shows this machine, because the tests can use only its CPUs and memory
+                     the job shows this machine inside of the computer, because the tests can use only its CPUs and
+                     memory
 
         With profiles, the job also gets the containers with their limits, and the name of the profile in its title.
-        Returns the node of the job, for example to add other nodes to it
+        Returns the node that has the containers: the virtual machine of Docker or the computer. Add other nodes to it,
+        or set the `software` of its children
         """
         # The command line is stronger, see --pt-product-name and --pt-product-version
         self.suite.product_name = self.suite.product_name or product
@@ -239,9 +241,13 @@ class ptGrowthSuite:
         text = ', '.join('%s=%s' % item for item in settings.items())
         computer = ptHost.local(params=text)
         self.suite.registerHost(computer)
+        # All layers are in the job: the computer, the virtual machine of Docker if there is one, and the containers
         # PerfTracker shows the topology next to the number of CPUs, and the model of the CPU says more there
-        machine = ptVM.localDocker(computer, params=text, cpus_topology=computer.cpu_info) if docker else None
-        node = self.suite.addNode(machine or computer)
+        computer.cpus_topology = computer.cpu_info or computer.cpus_topology
+        node = self.suite.addNode(computer)
+        machine = ptVM.localDocker(computer, nested=True) if docker else None
+        if machine:
+            node = computer.addNode(machine)
         if self.profile:
             self.profile.addNodes(node, self._container_names)
         self._dashboards = dashboards or {}

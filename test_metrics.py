@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from perftrackerlib.client import ptSuite, ptTest
+from perftrackerlib.client import ptSuite, ptTest, ptVM
 from perftrackerlib.metrics import run, usage
 from perftrackerlib.metrics.host import ptHostSampler
 from perftrackerlib.metrics.victoria import ptVictoriaMetrics
@@ -106,10 +106,27 @@ class MetricsTest(unittest.TestCase):
         sampler.return_value.stop.assert_called_once_with()
         self.assertRegex(self.server.lines[0],
                          r'^perf_run{run="11111111",suite="my suite",title="My job \(11111111\)"} 1 \d+$')
-        self.assertEqual(list(self.suite.links), ['Grafana', 'Grafana: my product'])
+        self.assertEqual(list(self.suite.links), ['Grafana', 'Grafana: environment', 'Grafana: my product'])
+        self.assertEqual(self.link(self.suite.links['Grafana: environment'])[0], '/d/perf-env')
         path, query = self.link(self.suite.links['Grafana: my product'])
         self.assertEqual((path, query['var-run']), ('/d/my-product', '11111111'))
         self.assertGreater(int(query['to']), int(query['from']))
+
+    def test_limits_of_the_nodes(self):
+        """The dashboard of the environment shows the load as a part of them."""
+        machine = self.suite.addNode(ptVM('colima', cpus=16, ram_gb=32))
+        machine.addNode(ptVM('my_perf_database', virt_type='Docker container', validate=False, cpus=8, ram_mb=2048,
+                             disk_iops=12000, disk_mbps=290))
+        machine.addNode(ptVM('my_perf_client', virt_type='Docker container', validate=False))
+        metrics = self.metrics()
+        with mock.patch('perftrackerlib.metrics.host.ptHostSampler'):
+            metrics.start()
+        limits = sorted(line.rsplit(' ', 1)[0] for line in self.server.lines if line.startswith('perf_limit'))
+        label = 'perf_limit{run="11111111",node="%s",resource="%s"} %s'
+        self.assertEqual(limits, sorted([
+            label % ('colima', 'cpu', 16), label % ('colima', 'memory', 32 * 2 ** 30),
+            label % ('my_perf_database', 'cpu', 8), label % ('my_perf_database', 'memory', 2 ** 31),
+            label % ('my_perf_database', 'disk_iops', 12000), label % ('my_perf_database', 'disk_bps', 290000000)]))
 
     def test_step_and_test(self):
         metrics = self.metrics()

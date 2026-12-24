@@ -370,6 +370,9 @@ class ptTest:
         end         - time when the test ended in datetime.datetime format
         duration_sec - test duration (sec)
         status      - test status: PASS, FAIL, SKIPPED, INPROGRESS, NOTSTARTED
+
+        seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
+        in the order of the numbers of their first tests. To choose another order, set it before addTest()
         """
 
         self.seq_num = None
@@ -500,10 +503,13 @@ class ptEnvNode:
     def __init__(self, name=None, version=None, node_type=None, ip=None, hostname=None, params=None,
                  cpus=0, cpus_topology=None, cpu_info=None, ram_info=None,
                  ram_mb=0, ram_gb=0, disk_gb=0, links=None, scan_info=False,
-                 ssh_user=None, ssh_password=None, validate=True, disk_iops=None, disk_mbps=None):
+                 ssh_user=None, ssh_password=None, validate=True, disk_iops=None, disk_mbps=None, software=None):
         """
         disk_iops and disk_mbps are the limits of the disk of the node: operations per second and MB per second.
         None means no limit. A server that does not know them ignores them
+
+        software is what is installed on the node, with the versions: {'PostgreSQL': '18.7'}. The server shows it next
+        to the node. To add a file of the node, for example the configuration of its database, see ptSuite.attachFile()
         """
         self.name = name
         self.version = version
@@ -526,6 +532,7 @@ class ptEnvNode:
         self.disk_mbps = disk_mbps
 
         self.links = links if links else {}
+        self.software = dict(software) if software else {}
         if validate:
             self.validate()
 
@@ -572,6 +579,8 @@ class ptEnvNode:
         _check(self.disk_iops is None or type(self.disk_iops) is int, "disk_iops must be an integer")
         _check(self.disk_mbps is None or type(self.disk_mbps) is int, "disk_mbps must be an integer")
         _check(self.links is None or type(self.links) is dict, "links must be a dict")
+        _check(all(isinstance(text, str) for item in self.software.items() for text in item),
+               "software must be a dict of names and versions, both are texts")
 
     def addNode(self, node):
         assert isinstance(node, ptEnvNode)
@@ -651,17 +660,24 @@ class ptVM(ptEnvNode):
         self.node_type = virt_type
 
     @classmethod
-    def localDocker(cls, host, **kwargs):
+    def localDocker(cls, host, nested=False, **kwargs):
         """
         The virtual machine that Docker uses on this computer: on macOS and Windows, or with Docker Desktop. Containers
         can use only its CPUs and memory. The other arguments are the same as in ptVM, and are stronger than what is
         found.
 
-        host - ptHost.local(). The job is linked to this host too, see ptSuite.registerHost()
+        host   - ptHost.local(). The job is linked to this host too, see ptSuite.registerHost()
+        nested - True if you add the machine to the host, so that the job has all layers: the host, the machine and
+                 the containers. Then the machine has only its own name, and not the hardware of the host
 
         Returns None if there is no such machine, then the containers use the host itself:
 
-            suite.addNode(ptVM.localDocker(host) or host)
+            host = suite.addNode(ptHost.local())
+            machine = ptVM.localDocker(host, nested=True)
+            docker = host.addNode(machine) if machine else host
+            docker.addNode(ptVM('server', virt_type='Docker container', cpus=2, ram_gb=8))
+
+        Without `nested` the machine is instead of the host: suite.addNode(ptVM.localDocker(host) or host)
         """
         try:
             out = subprocess.run(['docker', 'info', '--format', '{{json .}}'], stdout=subprocess.PIPE,
@@ -676,11 +692,14 @@ class ptVM(ptEnvNode):
             'virt_type': 'Docker VM',
             'version': info.get('OperatingSystem'),
             'cpus': info.get('NCPU') or 0,
-            'cpu_info': host.cpu_info,
         }
+        if not nested:
+            found['cpu_info'] = host.cpu_info
         if not kwargs.get('ram_gb'):
             found['ram_mb'] = (info.get('MemTotal') or 0) // 2 ** 20
         found.update(kwargs)
+        if nested:
+            return cls(found.pop('name', None) or info['Name'], **found)
         vm = cls(found.pop('name', None) or '%s on %s' % (info['Name'], host.name), **found)
         vm.hw_uuid = host.hw_uuid
         return vm
@@ -755,7 +774,7 @@ class ptSuite:
         self._stderr_filename = None
         self._stdout_artifact = None
         self._stderr_artifact = None
-        self._attached = {}  # {file name: ptArtifact} from attachFile()
+        self._attached = {}  # {(uuid of the job or of a node, file name): ptArtifact} from attachFile()
 
         self._heartbeat_enabled = heartbeat
         self._live_results = live_results
@@ -945,7 +964,10 @@ class ptSuite:
         assert isinstance(test, ptTest)
         added_test = self.getTest(tag=test.tag, group=test.group, category=test.category)
         if added_test is None:
-            if not self.append:
+            if isinstance(test.seq_num, int):
+                # The suite has set the number: the server shows the charts in the order of the numbers of their tests
+                self._seq_num = max(self._seq_num, test.seq_num)
+            elif not self.append:
                 self._seq_num += 1
                 test.seq_num = self._seq_num
             self.tests.append(test)
@@ -966,7 +988,7 @@ class ptSuite:
     def addArtifact(self, uuid1=None):
         return ptArtifact(pt_server=self.pt_server, uuid1=uuid1)
 
-    def attachFile(self, filepath, description='', filename=None, mime=None, inline=True, ttl_days=180):
+    def attachFile(self, filepath, description='', filename=None, mime=None, inline=True, ttl_days=180, node=None):
         """
         Uploads a file and links it to the job. Another call with the same file name replaces the file, so a suite can
         attach a log many times while it grows.
@@ -974,6 +996,8 @@ class ptSuite:
         filename - name of the file on the server, by default the same as in filepath
         mime     - by default it is guessed from the file name
         inline   - show the file in the browser, otherwise download it
+        node     - a ptEnvNode of the job. Then the file belongs to this node and not to the job, and the server
+                   offers it next to the node: the configuration of a database, for example
 
         Returns the ptArtifact, or None if the job is not uploaded to a server (see upload()), or if the server is
         configured to store no artifacts.
@@ -981,7 +1005,8 @@ class ptSuite:
         if self._save_to_file or not self.project_name:
             return None
         filename = (filename or os.path.basename(filepath))[-MAX_ARTIFACT_NAME_LEN:]  # keep the extension
-        artifact = self._attached.get(filename) or self.addArtifact()
+        owner = node.uuid if node else self.uuid
+        artifact = self._attached.get((owner, filename)) or self.addArtifact()
         artifact.filename = filename
         artifact.description = description[:MAX_ARTIFACT_DESCRIPTION_LEN]
         # The server doesn't know what a .log is, and a browser would download it
@@ -990,7 +1015,7 @@ class ptSuite:
         artifact.inline = inline
         artifact.compression = True
         artifact.ttl_days = ttl_days
-        artifact.linked_uuids = {str(self.uuid)}
+        artifact.linked_uuids = {str(owner)}
 
         response = artifact.upload(filepath)
         if response.status_code == httplib.NOT_IMPLEMENTED:
@@ -999,7 +1024,7 @@ class ptSuite:
         if response.status_code != httplib.OK:
             raise ptRuntimeException("can't attach the file %s, status %d: %s" %
                                      (filepath, response.status_code, response.text))
-        self._attached[filename] = artifact
+        self._attached[(owner, filename)] = artifact
         return artifact
 
     def registerHost(self, host):
