@@ -19,7 +19,6 @@ import subprocess
 import bz2
 import random
 import time
-import weakref
 import citizenshell
 import ast
 from math import sqrt
@@ -67,17 +66,6 @@ def get_timestamp_from_datetime(time):
     time = time.replace(tzinfo=tzlocal())
     epoch = datetime.datetime(1970, 1, 1, tzinfo=tzlocal())
     return int((time - epoch - time.utcoffset()).total_seconds() * 1000)
-
-
-# The tests that ptTest.execute() runs now, the latest one last, and the suites to tell about them
-_executing = []
-_suites = weakref.WeakSet()
-
-
-def _wakeSuites():
-    for suite in list(_suites):
-        if suite._heartbeat:
-            suite._heartbeat.wakeStatus()
 
 
 class ptRuntimeException(Exception):
@@ -431,14 +419,8 @@ class ptTest:
             running = {'tag': str(self.tag), 'group': self.group or '',
                        'category': str(self.category) if self.category is not None else '',
                        'description': self.description or '', 'cmdline': self.cmdline or '', 'begin': self._run_begin}
-            _executing.append(running)
-            _wakeSuites()
-        try:
+        with pt_heartbeat.executing(running):
             status, out, err = shell.execute(cmdline, raise_exc=exc_on_err)
-        finally:
-            if running:
-                _executing.remove(running)
-                _wakeSuites()
         if log_file:
             logging.debug("Storing the output to: %s" % log_file)
             lf = open(log_file, "a")
@@ -636,7 +618,6 @@ class ptSuite:
         self._live_results = live_results
         self._heartbeat = None
         self._current_test = None
-        _suites.add(self)
         self._uploaded = False
         self._progress = None  # (done, total, eta_sec) from setProgress()
         self._pace_begin = None  # (time, done) when the work has started
@@ -784,7 +765,7 @@ class ptSuite:
             'progress_done': done,
             'progress_total': total,
             'eta': eta_sec,
-            'current_test': self._current_test or next(reversed(_executing), None),
+            'current_test': self._current_test or pt_heartbeat.executingTest(),
         }
 
     def addNode(self, node):

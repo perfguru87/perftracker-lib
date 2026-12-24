@@ -20,6 +20,7 @@ __copyright__ = "Copyright 2026, The PerfTracker project"
 __license__ = "MIT"
 
 import atexit
+import contextlib
 import logging
 import os
 import signal
@@ -53,6 +54,37 @@ _heartbeats = weakref.WeakSet()
 _hooks_installed = False
 # Why this process is going to exit: (status, message), None if the suite just ends
 _exit_reason = None
+# The tests that run now inside executing(), the latest one last
+_executing = []
+
+
+@contextlib.contextmanager
+def executing(test):
+    """
+    The test runs while the block works, the heartbeats tell the server about it.
+
+    test - the 'current_test' of the heartbeat, None if there is nothing to tell
+    """
+    if not test:
+        yield
+        return
+    _executing.append(test)
+    _wake_status_all()
+    try:
+        yield
+    finally:
+        _executing.remove(test)
+        _wake_status_all()
+
+
+def executingTest():
+    """Returns the latest of the tests that run inside executing(), None if there are none"""
+    return next(reversed(_executing), None)
+
+
+def _wake_status_all():
+    for heartbeat in list(_heartbeats):
+        heartbeat.wakeStatus()
 
 
 class ptHeartbeat:
