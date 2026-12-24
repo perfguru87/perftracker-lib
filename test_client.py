@@ -5,6 +5,8 @@
 import bz2
 import json
 import os
+import platform
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -13,7 +15,7 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from perftrackerlib.client import MAX_TEXT_LEN, ptHost, ptRuntimeException, ptSuite, ptTest
+from perftrackerlib.client import MAX_TEXT_LEN, ptHost, ptRuntimeException, ptSuite, ptTest, ptVM
 from perftrackerlib.helpers.ptshell import Hw
 
 
@@ -158,6 +160,41 @@ class ClientTest(unittest.TestCase):
             hw = Hw(shell, mock.Mock(family='Darwin'))
         self.assertEqual((hw.cpu_info, hw.cpu_topology, hw.ram_kb), ('Apple M5 Pro', '1S x 18C x 1T', 64 * 2 ** 20))
         self.assertEqual(hw.machine_id, '11111111-2222-3333-4444-555555555555')
+
+    def local_docker(self, info, **kwargs):
+        host = ptHost('mac', hw_uuid='11111111-2222-11e8-85cb-8c85907924aa', cpu_info='Apple M5')
+        done = subprocess.CompletedProcess([], 0, stdout=info if isinstance(info, bytes) else json.dumps(info).encode())
+        with mock.patch('subprocess.run', return_value=done):
+            return ptVM.localDocker(host, **kwargs)
+
+    def test_docker_vm(self):
+        info = {'Name': 'colima', 'OperatingSystem': 'Ubuntu 24.04', 'NCPU': 8, 'MemTotal': 16 * 2 ** 30}
+        vm = self.local_docker(info, params='batch=10')
+        self.assertEqual((vm.name, vm.node_type, vm.version, vm.cpus, vm.ram_mb, vm.cpu_info, vm.params),
+                         ('colima on mac', 'Docker VM', 'Ubuntu 24.04', 8, 16384, 'Apple M5', 'batch=10'))
+        self.assertEqual(vm.hw_uuid, '11111111-2222-11e8-85cb-8c85907924aa')
+        vm = self.local_docker(info, name='My VM', ram_gb=1)
+        self.assertEqual((vm.name, vm.ram_mb), ('My VM', 1024))
+
+    def test_docker_without_a_vm(self):
+        for info in ({'Name': platform.node(), 'NCPU': 8}, {'Name': '', 'ServerErrors': ['no daemon']}, b''):
+            self.assertIsNone(self.local_docker(info))
+        with mock.patch('subprocess.run', side_effect=FileNotFoundError):
+            self.assertIsNone(ptVM.localDocker(ptHost('mac')))
+
+    # upload(must_succeed=False)
+
+    def test_upload_while_the_server_is_down(self):
+        self.suite.upload()
+        self.server.answer = (502, 'oops')
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertFalse(self.suite.upload(must_succeed=False))
+        self.assertIn('are not uploaded', logs.output[-1])
+        with self.assertRaises(ptRuntimeException):
+            self.suite.upload()
+        self.server.answer = (200, 'OK')
+        self.assertTrue(self.suite.upload(must_succeed=False))
+        self.assertFalse(self.new_suite(pt_server_url='http://127.0.0.1:1').upload(must_succeed=False))
 
     # Long texts
 

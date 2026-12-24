@@ -111,6 +111,13 @@ the identifiers of the hardware, only a hash that is the same for all runs on th
 `suite.upload()`, then the page of the host also lists the jobs that ran on it. If the host can't be registered, the suite
 goes on with a warning.
 
+On macOS, on Windows, and with Docker Desktop, containers run in a virtual machine, and can use only its CPUs and memory. If
+the tests run in containers, show this machine in the job. It is linked to the host too:
+
+```
+suite.addNode(ptVM.localDocker(host) or host)
+```
+
 ### Attach a file to the job
 
 ```
@@ -124,6 +131,15 @@ Another call with the same file name replaces the file, so a suite can attach a 
 
 The server stores up to 1024 characters of a command line and of a test description. The library cuts longer ones, so
 that the server does not refuse the job.
+
+### Long suites
+
+`suite.upload()` raises an exception if the server is down. Between the tests of a long suite, let it go on, the next upload
+sends all the results again:
+
+```
+suite.upload(must_succeed=False)
+```
 
 ### Upload pre-generated files with tests results:
 
