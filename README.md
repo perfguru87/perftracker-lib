@@ -97,6 +97,34 @@ whole job with its links and nodes, links it to its regression, and marks it as 
   `suite.upload()`, and only then the live results start
 - To turn it off use `--pt-no-live-results` or `ptSuite(live_results=False)`
 
+### The host that runs the suite
+
+```
+host = suite.addNode(ptHost.local())
+suite.registerHost(host)
+```
+
+`ptHost.local()` finds the OS, the model, the CPUs, the memory, and the size of the disk of this computer. It does not send
+the identifiers of the hardware, only a hash that is the same for all runs on this computer.
+
+`suite.registerHost()` adds the host to the page 'Hosts' of the server, or updates it there. Call it before the first
+`suite.upload()`, then the page of the host also lists the jobs that ran on it. If the host can't be registered, the suite
+goes on with a warning.
+
+### Attach a file to the job
+
+```
+suite.attachFile("/tmp/server.log", "Log of the tested server")
+```
+
+Another call with the same file name replaces the file, so a suite can attach a log many times while it grows. With
+`--pt-to-file` it does nothing. If the server is configured to store no artifacts, the suite goes on with a warning.
+
+### Long texts
+
+The server stores up to 1024 characters of a command line and of a test description. The library cuts longer ones, so
+that the server does not refuse the job.
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case
