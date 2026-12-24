@@ -1340,10 +1340,19 @@ def _coverage():
                          scores=[0.3 + sqrt(2) + random.randint(0, 20) / 40.0]))
 
     a = suite.addArtifact(uuid1="11111111-3333-11e8-85cb-8c85907924aa")
-    a.compressed = True
+    a.compression = True
     a.inline = True
     a.upload(os.path.abspath(__file__))
     a.link([suite.uuid])
+    a.unlink([suite.uuid])
+    assert (a.linked_uuids, a.unlinked_uuids) == (set(), {str(suite.uuid)})
+    a.link([suite.uuid])
+    a.description = "The source of the client"
+    a.update()
+    a.info()
+    assert a.download().content
+    resp, artifacts = a.list(limit=2)
+    assert resp.status_code == httplib.OK and 1 <= len(artifacts) <= 2, artifacts
     suite.attachFile(os.path.abspath(__file__), "The source of the client")
 
     suite.setProgress(1, 2)
@@ -1352,6 +1361,44 @@ def _coverage():
     suite.complete()
     j = suite.toJson()
     suite.initFromJson(json.loads(j))
+
+    # What is not sent, and what is sent as it is
+    s1.ssh_password = "secret"
+    assert s1.ssh_password == "secret" and "secret" not in suite.toJson()
+    assert [pt_float(v) for v in (-150.4, -3.2, -1e-9, 0.5)] == [-150, -3.2, 0, 0.5]
+    utc = datetime.datetime(2026, 7, 1, 12, 0, tzinfo=datetime.timezone.utc)
+    assert json.loads(json.dumps({'t': utc}, cls=ptJsonEncoder))['t'] == '2026-07-01T12:00:00+00:00'
+    assert get_timestamp_from_datetime(utc) == int(utc.timestamp() * 1000)
+
+    # Tests
+    test = ptTest("Login time", group="Latency tests", metrics="sec", less_better=True, category="2 parallel users")
+    assert test == suite.getTest("Login time", group="Latency tests", category="2 parallel users")
+    assert test != ptTest("Another test") and test != "Login time" and len({test, test}) == 1
+    try:
+        ptTest("Login time", status="DONE")
+        raise ptRuntimeException("a wrong status is accepted")
+    except AssertionError:
+        pass
+    assert ptProduct("My web app").version is None
+    suite.addGrafanaLink("http://grafana.localdomain/d/abc/my-dashboard?orgId=1")
+    assert "Grafana metrics my-dashboard" in suite.links
+
+    # A job from a file
+    loaded = ptSuite(heartbeat=False, save_to_file=os.devnull)
+    loaded.initFromJson(json.loads(j))
+    assert [type(t) for t in loaded.tests] == [ptTest] * len(json.loads(j)['tests'])
+    assert loaded.getTest("Login time", group="Latency tests", category="2 parallel users").scores
+    assert [(type(n), n.name) for n in loaded.env_nodes[:2]] == [(ptHost, "s1"), (ptHost, "s2")]
+    assert [n.name for n in loaded.env_nodes[0].children] == ["vm1", "vm2"]
+    assert type(loaded.begin) is datetime.datetime and loaded.begin.tzinfo is None
+    end = loaded.end
+    assert loaded.upload() and loaded.end == end
+    try:
+        loaded.initFromJson({'end': 'yesterday evening'})
+        raise ptRuntimeException("a wrong time is accepted")
+    except ptRuntimeException:
+        pass
+
     print("Done, job: %s" % suite.uuid)
 
 
