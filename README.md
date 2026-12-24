@@ -169,6 +169,35 @@ The script gets the parameters in upper case, for example `__ENV.WORKERS`. The h
 `run.cmdline` hides the parameters that look like secrets by their name, such as `token` or `password`.
 See `examples/pt_suite_example_k6.py`.
 
+### Show the results and the load of the computers in Grafana
+
+The PerfTracker server comes with VictoriaMetrics, Grafana, and two dashboards: `perf-run` shows a whole run over time, and
+`perf-chart` one chart of the results, with the CPU, memory, disk and network during its tests. `ptRunMetrics` sends them
+the data, and adds the links to the job and to its tests:
+
+```
+from perftrackerlib.metrics.run import ptRunMetrics
+
+metrics = ptRunMetrics(suite, "http://localhost:8031", "http://localhost:8032/grafana")  # after suite.handleOptions()
+metrics.start()
+for size in 1000, 2000, 3000:
+    ...  # run the test
+    test = ptTest("Search", category="%d rows" % size, scores=[score], begin=begin, end=end)
+    metrics.addStep("Search", size, begin, end)
+    metrics.addTest(test, "Search", size)  # the size is the X axis in Grafana
+    suite.addTest(test)
+metrics.sendUsage()
+metrics.stop()
+suite.upload()
+```
+
+- It measures the load of the computer that runs the suite, for that install `perftrackerlib[perf]`
+- The load of containers and of PostgreSQL has to come from cAdvisor, node-exporter and postgres-exporter, with the label
+  `run` that has the value of `metrics.run_id`. The charts are empty without them. The dashboards know the containers
+  `perf_client`, `perf_server` and `perf_database`. If you have other ones, see `containers` in
+  `perftrackerlib/metrics/usage.py`
+- If VictoriaMetrics is down, the suite goes on with warnings
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case
