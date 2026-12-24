@@ -134,7 +134,7 @@ class ptServer:
 
         if resp.status_code != httplib.OK:
             raise ptRuntimeException("can't get the list of existing projects: %d, %s" %
-                                     (j['http_status'], j.get('message', str(j))))
+                                     (resp.status_code, resp.text))
 
         for project_json in resp.json:
             if project_json['name'] == project_name:
@@ -600,6 +600,41 @@ class ptVM(ptEnvNode):
         ptEnvNode.__init__(self, name=name, **kwargs)
         self.node_type = virt_type
 
+    @classmethod
+    def localDocker(cls, host, **kwargs):
+        """
+        The virtual machine that Docker uses on this computer: on macOS and Windows, or with Docker Desktop. Containers
+        can use only its CPUs and memory. The other arguments are the same as in ptVM, and are stronger than what is
+        found.
+
+        host - ptHost.local(). The job is linked to this host too, see ptSuite.registerHost()
+
+        Returns None if there is no such machine, then the containers use the host itself:
+
+            suite.addNode(ptVM.localDocker(host) or host)
+        """
+        try:
+            out = subprocess.run(['docker', 'info', '--format', '{{json .}}'], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=20).stdout
+            info = json.loads(out.decode('utf-8', 'replace'))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None  # no docker, or it doesn't run
+        # Without a virtual machine it is the name of the host
+        if not info.get('Name') or info['Name'] == platform.node():
+            return None
+        found = {
+            'virt_type': 'Docker VM',
+            'version': info.get('OperatingSystem'),
+            'cpus': info.get('NCPU') or 0,
+            'cpu_info': host.cpu_info,
+        }
+        if not kwargs.get('ram_gb'):
+            found['ram_mb'] = (info.get('MemTotal') or 0) // 2 ** 20
+        found.update(kwargs)
+        vm = cls(found.pop('name', None) or '%s on %s' % (info['Name'], host.name), **found)
+        vm.hw_uuid = host.hw_uuid
+        return vm
+
 
 class ptComponent(ptEnvNode):
     def __init__(self, name=None, version=None, links=None, **kwargs):
@@ -1017,7 +1052,23 @@ class ptSuite:
         if self.project_id is None:
             sys.exit(-1)
 
-    def upload(self):
+    def upload(self, must_succeed=True):
+        """
+        Sends the whole job to the server.
+
+        must_succeed - set to False between the tests of a long suite: then a server that is down for a while doesn't
+                       break the suite, the method logs a warning and returns False. The next upload() sends all the
+                       results again, so the last one must succeed.
+        """
+        if must_succeed:
+            return self._upload()
+        try:
+            return self._upload()
+        except (ptRuntimeException, requests.exceptions.RequestException) as e:
+            logging.warning("the results are not uploaded to perftracker, the next upload has them too: %s" % e)
+            return False
+
+    def _upload(self):
         if not self.project_name:
             msg = "Skipping upload() because project name is not specified"
             if self._pt_options_added:
@@ -1182,7 +1233,9 @@ def _coverage():
     vm1 = s1.addNode(ptVM("vm1", ip="192.168.100.1", version="CentOS 7.4", virt_type="KVM VM", cpus=4, ram_gb=32))
     vm2 = s1.addNode(ptVM("vm2", ip="192.168.100.2", version="CentOS 7.4", virt_type="KVM VM", cpus=4, ram_gb=32))
 
-    suite.registerHost(suite.addNode(ptHost.local()))
+    host = ptHost.local()
+    suite.registerHost(host)
+    suite.addNode(ptVM.localDocker(host) or host)
 
     vm1.addNode(ptComponent("backend", version="1.2.3"))
     vm2.addNode(ptComponent("database", version="10.0"))
@@ -1209,7 +1262,7 @@ def _coverage():
     suite.attachFile(os.path.abspath(__file__), "The source of the client")
 
     suite.setProgress(1, 2)
-    suite.upload()
+    suite.upload(must_succeed=False)
     suite.setProgress(2, 2)
     suite.complete()
     j = suite.toJson()
