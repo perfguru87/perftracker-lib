@@ -1,4 +1,6 @@
 requests
 python-dateutil
 citizenshell
+paramiko
+scp
 standard-telnetlib; python_version >= "3.13"

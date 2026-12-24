@@ -46,6 +46,12 @@ def _unicode2str(data):
         return data
 
 
+def _js_escape(text):
+    """Returns the text for a JavaScript string in single quotes inside <script>. The HTML tags stay"""
+    text = str(text).replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
+    return text.replace("</", "<\\/")
+
+
 class ptPhase:
     def __init__(self, bg_color="#61b7d1", fg_color="#000", description=""):
         self.bg_color = bg_color
@@ -127,14 +133,14 @@ class ptTask:
                 s = '<div class="timeline-event-phases" title="%s"%s>' % (pt_html_escape(hint), data_id)
             else:
                 s = '<div class="timeline-event-phases">'
-                for p in range(0, len(phases)):
-                    s += '<div class="timeline-event-phase%d" style="width: %d%%;" title="%s">' % \
-                         (p, phases[p].width, pt_html_escape(phases[p].hint))
-                    if phases[p].title:
-                        s += '<span>%s</span>' % phases[p].title
-                    s += '</div>'
+            for p in range(0, len(phases)):
+                s += '<div class="timeline-event-phase%d" style="width: %d%%;" title="%s">' % \
+                     (p, phases[p].width, pt_html_escape(phases[p].hint))
+                if phases[p].title:
+                    s += '<span>%s</span>' % phases[p].title
                 s += '</div>'
-                self.props['content'] = s
+            s += '</div>'
+            self.props['content'] = s
         elif title or comment:
             if comment:
                 title += "<br><small>%s</small>" % comment
@@ -178,13 +184,13 @@ class ptTask:
     def get_props(self, columns):
         ar = []
         for c in columns:
-            ar.append("'%s'" % (self.props.get(c, '')))
+            ar.append("'%s'" % _js_escape(self.props.get(c, '')))
         return ar
 
 
 class ptEvent(ptTask):
     def __init__(self, time, title, comment="", cssClass="", group=""):
-        TlTask.__init__(self, time, "", title, comment, cssClass, group)
+        ptTask.__init__(self, time, "", title, comment, cssClass=cssClass, group=group)
 
 
 TIMELINE_ID = 0
@@ -475,5 +481,14 @@ if __name__ == "__main__":
     t.add_task(ptTask("100", "190", "Task#1"))
     t.add_task(ptTask(95, 159, "Task#2"))
     t.add_task(ptTask(125, 210, "Task#3"))
+
+    t = s.add_timeline(ptTimeline("Timeline#4"))
+    t.add_task(ptTask("2018-05-05 01:00:01", "2018-05-05 02:03:04", "It's a task", "with a \\ and </script>",
+                      hint="hint", phases=[ptTaskPhase(100, "the phase")]))
+    assert t.tasks[0].get_props(t.columns) == ['\'<div class="timeline-event-phases" title="hint">'
+                                               '<div class="timeline-event-phase0" style="width: 100%;" '
+                                               'title="the phase"><span>the phase<\\/span><\\/div><\\/div>\'']
+    t.add_task(ptEvent("2018-05-05 01:30:00", "It's an event", "with a \\ and </script>"))
+    assert t.tasks[1].get_props(t.columns) == ["'It\\'s an event<br><small>with a \\\\ and <\\/script><\\/small>'"]
 
     print(d.gen_html())

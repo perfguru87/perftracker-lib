@@ -50,16 +50,20 @@ MAX_TEXT_LEN = 1024
 MAX_ARTIFACT_NAME_LEN = 128
 MAX_ARTIFACT_DESCRIPTION_LEN = 256
 
+# (connect, read) timeouts in seconds: a server that doesn't answer must not hang the suite forever
+PT_SERVER_TIMEOUT_SEC = (10, 300)
+
 TEST_STATUSES = ['NOTTESTED', 'SKIPPED', 'INPROGRESS', 'SUCCESS', 'FAILED']
 
 
 def pt_float(value):
     if value > 100 or value < -100:
         return int(round(value))
-    elif value < 0.00000001:
-        return 0
 
     val = abs(float(value))
+    if val < 0.00000001:
+        return 0
+
     thr = 100
     prec = 0
     while val < thr:
@@ -71,13 +75,19 @@ def pt_float(value):
 
 def get_timestamp_from_datetime(time):
     assert isinstance(time, datetime.datetime)
-    time = time.replace(tzinfo=tzlocal())
-    epoch = datetime.datetime(1970, 1, 1, tzinfo=tzlocal())
-    return int((time - epoch - time.utcoffset()).total_seconds() * 1000)
+    if time.tzinfo is None:
+        time = time.replace(tzinfo=tzlocal())
+    return int(time.timestamp() * 1000)
 
 
 class ptRuntimeException(Exception):
     pass
+
+
+def _check(condition, message):
+    """Like assert, but it also works with python -O"""
+    if not condition:
+        raise AssertionError(message)
 
 
 class ptJsonEncoder(json.JSONEncoder):
@@ -86,7 +96,8 @@ class ptJsonEncoder(json.JSONEncoder):
         if not inspect.isclass(type(obj)):
             return json.dumps(obj)
         if isinstance(obj, datetime.datetime):
-            return obj.replace(tzinfo=tzlocal()).isoformat()
+            # A time without a time zone is local
+            return (obj if obj.tzinfo else obj.replace(tzinfo=tzlocal())).isoformat()
         if isinstance(obj, uuid.UUID):
             return str(obj)
 
@@ -112,9 +123,13 @@ class ptJsonEncoder(json.JSONEncoder):
 
 
 class ptServer:
-    def __init__(self, pt_server_url=None):
+    def __init__(self, pt_server_url=None, timeout=PT_SERVER_TIMEOUT_SEC):
+        """
+        timeout - the timeout of the requests (sec), or a tuple of the connect and read timeouts
+        """
         if pt_server_url is None:
             pt_server_url = PT_SERVER_DEFAULT_URL
+        self._timeout = timeout
         self.url = None
         self.api_url = None
         self.setUrl(pt_server_url)
@@ -152,9 +167,10 @@ class ptServer:
 
         # FIXME: handle retry
         headers = {'Content-Type': 'application/json'} if method == "GET" else {}
+        kwargs.setdefault('timeout', self._timeout)
         try:
             response = requests.__dict__[method](url, headers=headers, *args, **kwargs)
-        except requests.exceptions.ConnectionError as e:
+        except requests.exceptions.RequestException as e:
             raise ptRuntimeException(str(e))
 
         if decode_json or response.status_code != httplib.OK:
@@ -164,10 +180,13 @@ class ptServer:
                 j = json.loads(text)
                 response.json = j
             except ValueError as e:
-                raise ptRuntimeException("%s\nresponse:%s" % (str(e), str(text.encode('utf-8'))))
+                if response.status_code == httplib.OK:
+                    raise ptRuntimeException("%s\nresponse:%s" % (str(e), str(text.encode('utf-8'))))
+                # E.g. an HTML page of a proxy: the caller needs the status, not an error of the json parser
+                response.json = {'message': text}
 
         if response.status_code == httplib.OK:
-            if logging.getLogger().getEffectiveLevel() >= logging.DEBUG:
+            if logging.getLogger().isEnabledFor(logging.DEBUG):
                 if decode_json:
                     logging.debug("%s %s ... response:\n%s" % (method, url, ptJsonEncoder.pretty(j)))
                 else:
@@ -192,8 +211,12 @@ class ptServer:
 
 
 class ptArtifact:
-    def __init__(self, pt_server=None, uuid1=None, filename='', description='', ttl_days=180,
-                 mime=None, inline=False, compression=False, linked_uuids=None, validate=True):
+    def __init__(self, pt_server=None, uuid1=None, filename='', description='', ttl_days=None,
+                 mime=None, inline=None, compression=None, linked_uuids=None, validate=True):
+        """
+        ttl_days, mime, inline, compression - None means the default of the server for a new artifact (180 days,
+                      guessed from the file name, False, False), and no change for an existing one
+        """
         assert isinstance(pt_server, ptServer)
         assert linked_uuids is None or type(linked_uuids) is list
 
@@ -204,7 +227,7 @@ class ptArtifact:
         self.description = description
         self.ttl_days = ttl_days
         self.uploaded_dt = datetime.datetime.now()
-        self.expires_dt = datetime.datetime.now() + datetime.timedelta(days=self.ttl_days)
+        self.expires_dt = datetime.datetime.now() + datetime.timedelta(days=180 if ttl_days is None else ttl_days)
         self.inline = inline
         self.compression = compression
         self.linked_uuids = set([str(u) for u in linked_uuids]) if linked_uuids else set()
@@ -219,7 +242,7 @@ class ptArtifact:
             self.validate()
 
     def validate(self):
-        assert self._pt_server is not None
+        _check(self._pt_server is not None, "the artifact needs a ptServer")
 
     def delete(self):
         return self._pt_server.delete(self._url)
@@ -231,27 +254,35 @@ class ptArtifact:
         assert type(uuids) is list
         uuids = [str(u) for u in uuids]
         self.linked_uuids |= set(uuids)
+        self.unlinked_uuids -= set(uuids)
         data = {'linked_uuids': json.dumps(list(self.linked_uuids))}
         return self._pt_server.post(self._url, data=data)
 
     def unlink(self, uuids):
         assert type(uuids) is list
         uuids = [str(u) for u in uuids]
-        self.linked_uuids |= set(uuids)
-        self.unlinked_uuids -= set(uuids)
+        self.linked_uuids -= set(uuids)
+        self.unlinked_uuids |= set(uuids)
         data = {'unlinked_uuids': json.dumps(list(self.unlinked_uuids))}
         return self._pt_server.post(self._url, data=data)
 
-    def update(self):
-        assert self.uuid is not None
-
-        # FIXME: copy-paste
-        data = {'description': self.description, 'ttl_days': self.ttl_days, 'mime': self.mime,
-                'filename': self.filename, 'inline': self.inline,
+    def _fields(self):
+        """
+        Returns what update() and upload() send. A field that is None or empty is not sent, so the server keeps what
+        it has
+        """
+        return {'description': self.description or None, 'ttl_days': self.ttl_days, 'mime': self.mime,
+                'filename': self.filename or None, 'inline': self.inline, 'compression': self.compression,
                 'linked_uuids': json.dumps(list(self.linked_uuids)),
                 'unlinked_uuids': json.dumps(list(self.unlinked_uuids))
                 }
 
+    def update(self):
+        """Changes the attributes of an uploaded artifact"""
+        assert self.uuid is not None
+
+        data = self._fields()
+        del data['compression']  # the file on the server stays as it is
         return self._pt_server.post(self._url, data=data)
 
     def upload(self, filepath):
@@ -260,25 +291,21 @@ class ptArtifact:
         if not self.filename:
             self.filename = os.path.basename(filepath)
 
-        f = open(filepath, 'rb')
-        if self.compression:
-            data = bz2.compress(f.read())
-        else:
-            data = f.read()
-        f.close()
+        with open(filepath, 'rb') as f:
+            if self.compression:
+                # In parts: a large file is not in the memory together with its compressed copy
+                compressor = bz2.BZ2Compressor()
+                parts = [compressor.compress(part) for part in iter(lambda: f.read(2 ** 20), b'')]
+                data = b''.join(parts + [compressor.flush()])
+            else:
+                data = f.read()
 
         files = {'file': data}
 
-        # FIXME: copy-paste
-        data = {'description': self.description, 'ttl_days': self.ttl_days, 'mime': self.mime,
-                'filename': self.filename, 'inline': self.inline, 'compression': self.compression,
-                'linked_uuids': json.dumps(list(self.linked_uuids)),
-                'unlinked_uuids': json.dumps(list(self.unlinked_uuids))
-                }
-
-        return self._pt_server.post(self._url, files=files, data=data)
+        return self._pt_server.post(self._url, files=files, data=self._fields())
 
     def list(self, limit=10, offset=0):
+        """Returns the response and not more than 'limit' artifacts, without the first 'offset' ones"""
         resp = self._pt_server.get(self._url_list)
         if resp.status_code != httplib.OK:
             return resp, []
@@ -288,7 +315,7 @@ class ptArtifact:
         def _bool(val):
             return val in ("True", "true", True, "Yes", "yes", "y", 1)
 
-        for item in resp.json:
+        for item in resp.json[offset:offset + limit if limit else None]:
             a = ptArtifact(self._pt_server, uuid1=item['uuid'])
             a.ttl_days = int(item['ttl_days'])
             a.description = item['description']
@@ -375,26 +402,31 @@ class ptTest:
             self.validate()
 
     def __eq__(self, other):
-        assert isinstance(other, ptTest)
+        """The same test: its results can be added to the results of the other one"""
+        if not isinstance(other, ptTest):
+            return NotImplemented
         attributes = ["tag", "group", "category", "metrics", "less_better"]
         return all(map(lambda attr: getattr(self, attr) == getattr(other, attr),
                        attributes))
 
+    # A test changes while it runs, so in a set or as a key of a dict it is this very object
+    __hash__ = object.__hash__
+
     def validate(self):
-        assert self.tag is not None
-        assert self.links is None or type(self.links) is dict
-        assert self.attribs is None or type(self.attribs) is dict
-        assert self.errors is None or type(self.errors) is int or type(self.errors) is list
-        assert self.warnings is None or type(self.warnings) is int or type(self.warnings) is list
-        assert self.scores is None or type(self.scores) is list
-        assert self.loops is None or type(self.loops) is int
-        assert self.deviations is None or type(self.deviations) is list
-        assert (self.deviations is None) or len(self.deviations) == 0 or \
-               (self.scores is not None and len(self.scores) == len(self.deviations))
-        assert self.begin is None or type(self.begin) is datetime.datetime
-        assert self.end is None or type(self.end) is datetime.datetime
-        assert self.duration_sec is None or type(self.duration_sec) is int
-        assert self.status in TEST_STATUSES
+        _check(self.tag is not None, "the test needs a tag")
+        _check(self.links is None or type(self.links) is dict, "links must be a dict")
+        _check(self.attribs is None or type(self.attribs) is dict, "attribs must be a dict")
+        _check(self.errors is None or type(self.errors) in (int, list), "errors must be a number or a list")
+        _check(self.warnings is None or type(self.warnings) in (int, list), "warnings must be a number or a list")
+        _check(self.scores is None or type(self.scores) is list, "scores must be a list")
+        _check(self.loops is None or type(self.loops) is int, "loops must be an integer")
+        _check(self.deviations is None or type(self.deviations) is list, "deviations must be a list")
+        _check(not self.deviations or (self.scores is not None and len(self.scores) == len(self.deviations)),
+               "every score needs its deviation")
+        _check(self.begin is None or type(self.begin) is datetime.datetime, "begin must be a datetime")
+        _check(self.end is None or type(self.end) is datetime.datetime, "end must be a datetime")
+        _check(self.duration_sec is None or type(self.duration_sec) is int, "duration_sec must be an integer")
+        _check(self.status in TEST_STATUSES, "status must be one of %s" % ", ".join(TEST_STATUSES))
 
     def __repr__(self):
         return "ptTest('%s', group='%s', category='%s' scores=%s, duration_sec=%.1f, less_better=%s, status=%s)" % \
@@ -474,7 +506,7 @@ class ptEnvNode:
         self.node_type = node_type
         self.ip = ip
         self.ssh_user = ssh_user
-        self.ssh_password = ssh_password
+        self._ssh_password = ssh_password
         self.hostname = hostname
         self.uuid = uuid.uuid1()
 
@@ -508,6 +540,15 @@ class ptEnvNode:
             if not self.version:
                 self.version = "%s %s" % (self._shell.os_info.family, self._shell.os_info.version)
 
+    @property
+    def ssh_password(self):
+        """Is used to scan the node only. It is never sent to the server, and is not in the json of the job"""
+        return self._ssh_password
+
+    @ssh_password.setter
+    def ssh_password(self, value):
+        self._ssh_password = value
+
     @cached_property
     def _shell(self):
         if self.ip in (None, "127.0.0.1", "localhost"):
@@ -518,11 +559,11 @@ class ptEnvNode:
         return None
 
     def validate(self):
-        assert self.name is not None
-        assert self.cpus is None or type(self.cpus) is int
-        assert self.ram_mb is None or type(self.ram_mb) is int
-        assert self.disk_gb is None or type(self.disk_gb) is int
-        assert self.links is None or type(self.links) is dict
+        _check(self.name is not None, "the node needs a name")
+        _check(self.cpus is None or type(self.cpus) is int, "cpus must be an integer")
+        _check(self.ram_mb is None or type(self.ram_mb) is int, "ram_mb must be an integer")
+        _check(self.disk_gb is None or type(self.disk_gb) is int, "disk_gb must be an integer")
+        _check(self.links is None or type(self.links) is dict, "links must be a dict")
 
     def addNode(self, node):
         assert isinstance(node, ptEnvNode)
@@ -535,6 +576,7 @@ class ptHost(ptEnvNode):
         ptEnvNode.__init__(self, name=name, **kwargs)
         self.node_type = "Host"
         self.vendor = vendor
+        self.numa_nodes = numa_nodes
         self.model = model
         self.hw_uuid = hw_uuid
         self.serial_num = serial_num
@@ -638,16 +680,14 @@ class ptVM(ptEnvNode):
 
 class ptComponent(ptEnvNode):
     def __init__(self, name=None, version=None, links=None, **kwargs):
-        ptEnvNode.__init__(self, name=name, **kwargs)
-        self.name = name
-        self.version = version
+        ptEnvNode.__init__(self, name=name, version=version, links=links, **kwargs)
         self.node_type = 'service'
 
 
 class ptProduct:
     def __init__(self, name="", version=None):
         self.name = name
-        self.version = str(version)
+        self.version = None if version is None else str(version)
 
 
 class ptSuite:
@@ -721,9 +761,9 @@ class ptSuite:
         self.validate()
 
     def validate(self):
-        assert type(self.begin) is datetime.datetime
-        assert type(self.end) is datetime.datetime
-        assert self.links is None or type(self.links) is dict
+        _check(type(self.begin) is datetime.datetime, "begin must be a datetime")
+        _check(type(self.end) is datetime.datetime, "end must be a datetime")
+        _check(self.links is None or type(self.links) is dict, "links must be a dict")
 
     def __getstate__(self):
         # The job belongs to this process, a copy of the suite in another one doesn't report
@@ -755,8 +795,9 @@ class ptSuite:
         Without this method the progress is the number of the completed tests, if the suite adds all of its tests in
         advance with the NOTTESTED status.
         """
-        self._progress = (float(done), float(total), eta_sec)
+        # In this order: the heartbeat thread needs the pace as soon as it sees the progress
         self._updatePace(float(done))
+        self._progress = (float(done), float(total), eta_sec)
 
     def planTests(self, tag, categories, group=None):
         """
@@ -783,6 +824,7 @@ class ptSuite:
         """
         current = None
         if tag is not None:
+            pt_heartbeat.testStarts()
             current = {'tag': str(tag), 'group': group or '', 'category': str(category) if category is not None else '',
                        'description': description or '', 'cmdline': cmdline or ''}
             previous = self._current_test
@@ -880,27 +922,32 @@ class ptSuite:
         if recieved grafana_address and tag dashboards will be added without filtering node instances
         :param grafana_url: grafana url in format http://{domain_or_ip}/d/{dashboard_id}/{dashboard_name}?{params}
         """
+        # The name of the dashboard is the last part of the path, a URL of another format has none
+        dashboard = grafana_url.split('?')[0].split('://')[-1].rstrip('/').split('/')[1:]
         if "?" in grafana_url:
             grafana_url += "&"
         else:
             grafana_url += "?"
-        self.addLink(name="Grafana metrics {}".format(grafana_url.split('/')[5].split('?')[0]),
+        self.addLink(name=("Grafana metrics %s" % (dashboard[-1] if dashboard else '')).strip(),
                      url=grafana_url + "from={}&to={}".format(str(get_timestamp_from_datetime(self.begin)),
                                                               str(get_timestamp_from_datetime(
                                                                   datetime.datetime.now()))))
 
     def addTest(self, test):
         assert isinstance(test, ptTest)
-        if not self.append:
-            self._seq_num += 1
-            test.seq_num = self._seq_num
         added_test = self.getTest(tag=test.tag, group=test.group, category=test.category)
         if added_test is None:
+            if not self.append:
+                self._seq_num += 1
+                test.seq_num = self._seq_num
             self.tests.append(test)
-            key = "%s-%s-%s" % (test.tag, str(test.group), str(test.category))
-            self._key2test[key] = test
+            self._key2test[self._testKey(test.tag, test.group, test.category)] = test
         elif added_test == test:
-            # TODO add_deviations
+            # The deviations are kept only if every score of both tests has one
+            if len(added_test.deviations) == len(added_test.scores) and len(test.deviations) == len(test.scores):
+                added_test.deviations.extend(test.deviations)
+            else:
+                added_test.deviations = []
             added_test.add_score(test.scores)
         else:
             raise ptRuntimeException("ptTest with received tag, group, category already exists, but other "
@@ -986,11 +1033,41 @@ class ptSuite:
         return None
 
     def initFromJson(self, json_obj):
+        """
+        Loads a job from the json that toJson() or --pt-to-file has made: its attributes, tests and nodes. The server
+        is not loaded, it stays as it is set in the code or in the options.
+        """
         logging.debug("initializing data from json: %s" % str(json_obj))
+
+        def _newItem(el_name, member, j):
+            """Returns an empty object for an item of a list, None if the item stays as it is in the json"""
+            if not isinstance(j, dict):
+                return None
+            if el_name == 'tests':
+                return ptTest(validate=False)
+            if el_name in ('env_nodes', 'children'):
+                return (ptHost if j.get('node_type') == 'Host' else ptEnvNode)(validate=False)
+            if len(member) and hasattr(member[0], 'validate'):
+                return member[0].__class__(validate=False)
+            return None
+
+        def _parseTime(el_name, value):
+            if isinstance(value, datetime.datetime):
+                return value
+            try:
+                value = parser.parse(value)
+            except (TypeError, ValueError, OverflowError) as e:
+                raise ptRuntimeException("can't parse the time in '%s': %s" % (el_name, str(e)))
+            # The other times of the library are local and have no time zone
+            return value.astimezone().replace(tzinfo=None) if value.tzinfo else value
 
         def _initFromJson(obj, json_obj):
             for el_name in json_obj:
                 if str(el_name) not in obj.__dict__:
+                    if isinstance(obj, ptEnvNode) and not str(el_name).startswith('_'):
+                        # The attributes of the subclasses: ptVM.localDocker() sets hw_uuid
+                        obj.__dict__[el_name] = json_obj[el_name]
+                        continue
                     logging.debug("skipping unrecognized element: %s = %s, while obj is: %s" %
                                   (str(el_name), json_obj[el_name], obj.__dict__))
                     continue
@@ -1000,30 +1077,18 @@ class ptSuite:
                 if member is None:
                     obj.__dict__[el_name] = json_obj[el_name]
                 elif type(member) is list:
-                    if len(member):
-                        for j in json_obj[el_name]:
-                            if isinstance(member[0], dict):
-                                member.append(j)
-                                continue
-                            if hasattr(member[0], 'validate'):
-                                new_obj = member[0].__class__(validate=False)
-                            else:
-                                try:
-                                    new_obj = member[0].__class__()
-                                except TypeError as e:
-                                    logging.error("EXCEPTION: class: %s, error: %s" %
-                                                  (member[0].__class__.__name__, str(e)))
-                                    raise
+                    for j in json_obj[el_name]:
+                        new_obj = _newItem(el_name, member, j)
+                        if new_obj is not None:
                             _initFromJson(new_obj, j)
-                            member.append(new_obj)
-                    else:
-                        obj.__dict__[el_name] = json_obj[el_name]
-                elif obj.__dict__[el_name].__class__.__name__.startswith('pt'):
-                    # special hack to handle ptServer, ptTest, ptArtifact, ...
-                    new_obj = member.__class__()
-                    _initFromJson(new_obj, json_obj[el_name])
+                        member.append(j if new_obj is None else new_obj)
+                elif member.__class__.__name__.startswith('pt'):
+                    pass  # ptServer
                 elif type(member) is datetime.datetime:
-                    obj.__dict__[el_name] = json_obj[el_name]
+                    obj.__dict__[el_name] = _parseTime(el_name, json_obj[el_name])
+                    if '_auto_' + el_name in obj.__dict__:
+                        # A given time: upload() and execute() don't replace it with the current one
+                        obj.__dict__['_auto_' + el_name] = obj.__dict__[el_name]
                 elif type(member) is dict:
                     try:
                         obj.__dict__[el_name] = dict(json_obj[el_name])
@@ -1034,9 +1099,19 @@ class ptSuite:
 
         _initFromJson(self, json_obj)
 
+        # For getTest(), and for the numbers of the tests that are added later
+        for test in self.tests:
+            if isinstance(test, ptTest):
+                self._key2test[self._testKey(test.tag, test.group, test.category)] = test
+                if isinstance(test.seq_num, int):
+                    self._seq_num = max(self._seq_num, test.seq_num)
+
     def getTest(self, tag, group=None, category=None):
-        key = "%s-%s-%s" % (tag, str(group), str(category))
-        return self._key2test.get(key, None)
+        return self._key2test.get(self._testKey(tag, group, category), None)
+
+    @staticmethod
+    def _testKey(tag, group, category):
+        return str(tag), str(group), str(category)
 
     def toJson(self, pretty=False):
         if pretty:
@@ -1069,7 +1144,7 @@ class ptSuite:
             return False
 
     def _upload(self):
-        if not self.project_name:
+        if not self.project_name and not self._save_to_file:
             msg = "Skipping upload() because project name is not specified"
             if self._pt_options_added:
                 logging.warning("%s, either use --pt-project or ptSuite(..., project_name=, ...)" % msg)
@@ -1195,15 +1270,25 @@ class ptSuite:
     def fini(self):
         if self._heartbeat:
             self._heartbeat.finish(suite=self)
-        if self._stdout_artifact and os.path.getsize(self._stdout_filename):
-            self._stdout_artifact.upload(self._stdout_filename)
-            self._stdout_artifact = None
-        if self._stderr_artifact and os.path.getsize(self._stderr_filename):
-            self._stderr_artifact.upload(self._stderr_filename)
-            self._stderr_artifact = None
+        for name in ('stdout', 'stderr'):
+            artifact, filename = self.__dict__['_%s_artifact' % name], self.__dict__['_%s_filename' % name]
+            self.__dict__['_%s_artifact' % name] = None
+            if not artifact:
+                continue
+            # The suite is over, so a lost log is not a reason to fail
+            try:
+                if os.path.getsize(filename):
+                    response = artifact.upload(filename)
+                    if response.status_code != httplib.OK:
+                        logging.warning("the %s of the suite is not uploaded to perftracker, status %d" %
+                                        (name, response.status_code))
+            except (ptRuntimeException, OSError) as e:
+                logging.warning("the %s of the suite is not uploaded to perftracker: %s" % (name, str(e)))
 
     def __del__(self):
-        self.fini()
+        # Nothing to do if __init__ has failed
+        if '_uploaded' in self.__dict__:
+            self.fini()
 
 
 ##############################################################################

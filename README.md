@@ -47,7 +47,7 @@ So the 'Jobs' page shows which jobs are running, their progress and the remainin
 | Stale | no heartbeats for 15 seconds: the process is frozen or killed with SIGKILL, or the network is down |
 | Completed | the process has exited, or `suite.complete()` |
 | Aborted | an unhandled exception, an exit without uploaded results, or `suite.abort("reason")` |
-| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")` |
+| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")`. A suite that handles the signal and starts another test goes on, and the signal is forgotten |
 
 Tell the library the amount of work to see the progress and the remaining time. The units can be any:
 

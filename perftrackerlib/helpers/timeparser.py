@@ -25,7 +25,11 @@ class TimeParserException(RuntimeError):
 
 
 class TimeParser:
-    def __init__(self):
+    def __init__(self, now=None):
+        """
+        now - the time when the log is read, by default the current one. It gives the year to the lines without it
+        """
+        self.now = now
         self.fmt = None
         self.words_cnt_guess = 0
         self.words_cnt_max = 0
@@ -45,7 +49,12 @@ class TimeParser:
         try:
             if '%Y' not in fmt:
                 # python 3.15+ refuses to parse a day of month without a year, so assume the current one
-                return datetime.datetime.strptime("%d %s" % (datetime.datetime.now().year, text), '%Y ' + fmt)
+                now = self.now or datetime.datetime.now()
+                d = datetime.datetime.strptime("%d %s" % (now.year, text), '%Y ' + fmt)
+                if d > now + datetime.timedelta(days=1):
+                    # A log has no lines from the future: it is December of the last year, read in January
+                    d = datetime.datetime.strptime("%d %s" % (now.year - 1, text), '%Y ' + fmt)
+                return d
             return datetime.datetime.strptime(text, fmt)
         except ValueError:
             return None
@@ -100,6 +109,12 @@ def _test():
         raise Exception("bogus time parser")
     except TimeParserException:
         pass
+
+    # a line without a year is not from the future
+    tp_january = TimeParser(now=datetime.datetime(2026, 1, 10, 12, 0))
+    for line, year in (("Dec 31 23:59:59 abc", 2025), ("Jan 05 11:45:00 abc", 2026), ("Jan 11 00:00:00 abc", 2026)):
+        d, _ = tp_january.parse(line)
+        assert d.year == year, (line, d)
 
     # small performance test
     lines = 10000

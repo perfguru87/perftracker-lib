@@ -150,6 +150,35 @@ class HeartbeatTest(unittest.TestCase):
         self.check_end('CANCELLED', 'SIGTERM')
 
     @unittest.skipIf(os.name == 'nt', "POSIX signals")
+    def test_handled_signal_and_no_more_tests(self):
+        # The suite stops on its own after the signal
+        code = "signal.signal(signal.SIGHUP, lambda *args: None); suite.upload(); time.sleep(2)"
+        self.assertEqual(self.stop_suite(signal.SIGHUP, code), 0)
+        self.check_end('CANCELLED', 'SIGHUP')
+
+    @unittest.skipIf(os.name == 'nt', "POSIX signals")
+    def test_suite_goes_on_after_a_signal(self):
+        next_test = "suite.addTest(ptTest('next', scores=[1])); suite.upload()"
+        for signum, code in ((signal.SIGHUP, """
+                                 signal.signal(signal.SIGHUP, lambda *args: None)
+                                 suite.start()
+                                 time.sleep(2)
+                                 suite.setCurrentTest('next')
+                                 """),
+                             (signal.SIGINT, """
+                                 suite.start()
+                                 try:
+                                     time.sleep(30)
+                                 except KeyboardInterrupt:
+                                     pass
+                                 ptTest('next').execute('true')
+                                 """)):
+            with self.subTest(signum=signum):
+                self.server.heartbeats.clear()
+                self.assertEqual(self.stop_suite(signum, textwrap.dedent(code) + next_test), 0)
+                self.check_end('COMPLETED')
+
+    @unittest.skipIf(os.name == 'nt', "POSIX signals")
     def test_sigkill(self):
         self.stop_suite(signal.SIGKILL)
         self.assertEqual({r['status'] for r in self.reports()}, {'RUNNING'})

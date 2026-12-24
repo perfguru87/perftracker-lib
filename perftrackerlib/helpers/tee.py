@@ -37,7 +37,15 @@ class Tee(object):
         self._file.flush()
 
     def flush(self):
+        self._stream.flush()
         self._file.flush()
+
+    def __getattr__(self, name):
+        # isatty(), fileno(), encoding and the rest of the stream. Not '_stream' itself: it is missing if __init__
+        # has failed
+        if name.startswith('_'):
+            raise AttributeError(name)
+        return getattr(self._stream, name)
 
 
 ##############################################################################
@@ -50,6 +58,9 @@ def _coverage():
     sys.stdout.flush()
     print("OK")
     assert open(t.filename, 'r').readline().strip() == "OK"
+    assert sys.stdout.isatty() == sys.__stdout__.isatty()
+    assert sys.stdout.encoding == sys.__stdout__.encoding
+    assert not hasattr(sys.stdout, '_no_such_attribute')
     del sys.stdout
 
 

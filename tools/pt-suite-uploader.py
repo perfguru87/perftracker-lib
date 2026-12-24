@@ -49,8 +49,9 @@ def parse_test(json_data):
     d = json_data
     try:
         t = ptTest(d['tag'],
-                   scores=[float(d['score'])] if d.get('score', None) else d['scores'],
-                   deviations=[float(d['deviation'])] if d.get('deviation', None) else d.get('deviations', []),
+                   scores=[float(d['score'])] if d.get('score', None) is not None else d['scores'],
+                   deviations=([float(d['deviation'])] if d.get('deviation', None) is not None
+                               else d.get('deviations', [])),
                    duration_sec=float(d['duration_sec']) if d.get('duration_sec', None) else 0,
                    loops=int(d['loops']) if d.get('loops', None) else 1,
                    metrics=d['metrics'],
@@ -196,18 +197,18 @@ def main():
       ...
 
     optional fields:
-      time: $FLOAT; metrics: $STR; loops: $INT; cmdline: $STR; less_better: true; errors: $INT; warnings: $INT; group: $STR; category: $STR;
+      duration_sec: $FLOAT; metrics: $STR; loops: $INT; cmdline: $STR; less_better: true; errors: $INT; warnings: $INT; group: $STR; category: $STR;
 
   2. JSON format (-j)
 
     [
       {
         /* Mandatory fields */
-        "name":       "string",
+        "tag":        "string",
         "score":       float,
 
         /* Optional fields */
-        "time":        float, /* seconds */
+        "duration_sec": float,
         "metrics":     "string",
         "loops":       int,
         "cmdline":     "string",
