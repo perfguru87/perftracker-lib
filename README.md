@@ -47,7 +47,7 @@ So the 'Jobs' page shows which jobs are running, their progress and the remainin
 | Stale | no heartbeats for 15 seconds: the process is frozen or killed with SIGKILL, or the network is down |
 | Completed | the process has exited, or `suite.complete()` |
 | Aborted | an unhandled exception, an exit without uploaded results, or `suite.abort("reason")` |
-| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")` |
+| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")`. A suite that handles the signal and starts another test goes on, and the signal is forgotten |
 
 Tell the library the amount of work to see the progress and the remaining time. The units can be any:
 
@@ -197,6 +197,35 @@ suite.upload()
   `perf_client`, `perf_server` and `perf_database`. If you have other ones, see `containers` in
   `perftrackerlib/metrics/usage.py`
 - If VictoriaMetrics is down, the suite goes on with warnings
+
+### Find out what gets slower when the data grows
+
+`ptGrowthSuite` repeats all tests in rounds. Every round adds one batch of data and one point to every chart, until the
+target size or the time limit. PerfTracker knows the X axis of all charts from the beginning, and shows the progress, the
+running test and the remaining time. The suite has the options `--quick`, `--batch`, `--workers`, `--target`,
+`--time-limit`, `--pause`, and sends its data to Grafana if you give it `--metrics-url`:
+
+```
+suite = ptGrowthSuite("My suite", unit="rows", batch=1000, target=10000, workers=[1, 8],
+                      quick={"batch": 100, "target": 300})
+
+class Search:
+    def grows(self, options):         # how many rows it adds
+        return 0
+
+    def steps(self, options, size):   # the size is the planned number of rows before the test
+        yield ptStep("Search", self.measure, charts=[("Search", "Search by name")])
+
+    def measure(self):
+        ...                           # the load
+        yield ptResult("Search", "Search by name", latency, "ms", less_better=True)
+
+options = suite.parse()
+suite.describe("My product", gitVersion("."))
+sys.exit(suite.run([Insert(), Search()]))
+```
+
+See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
 
 ### Upload pre-generated files with tests results:
 

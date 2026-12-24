@@ -6,7 +6,8 @@ Reports to the perftracker server that a job is running, its progress, and how i
 - a background thread sends a heartbeat every 5 seconds, even if there are no new results
 - the same thread sends new results, see live_results.py
 - an unhandled exception ends the job as 'ABORTED'
-- Ctrl+C, SIGTERM and SIGHUP end the job as 'CANCELLED'
+- Ctrl+C, SIGTERM and SIGHUP end the job as 'CANCELLED'. If the suite handles the signal and starts another test
+  (ptTest.execute() or ptSuite.setCurrentTest()), then it goes on, and the signal is forgotten
 - a normal exit of the process, or ptSuite.complete(), ends the job as 'COMPLETED', or as 'ABORTED' if the suite has not
   uploaded any results
 
@@ -52,6 +53,7 @@ HTTP_NOT_FOUND = 404
 # Does not keep the suites alive: ptSuite uploads its logs when it is deleted
 _heartbeats = weakref.WeakSet()
 _hooks_installed = False
+_signals_hooked = False
 # Why this process is going to exit: (status, message), None if the suite just ends
 _exit_reason = None
 # The tests that run now inside executing(), the latest one last
@@ -65,6 +67,7 @@ def executing(test):
 
     test - the 'current_test' of the heartbeat, None if there is nothing to tell
     """
+    testStarts()
     if not test:
         yield
         return
@@ -80,6 +83,13 @@ def executing(test):
 def executingTest():
     """Returns the latest of the tests that run inside executing(), None if there are none"""
     return next(reversed(_executing), None)
+
+
+def testStarts():
+    """The suite starts a test, so a signal that it has got before has not stopped it"""
+    global _exit_reason
+    if _exit_reason and _exit_reason[0] == CANCELLED:
+        _exit_reason = None
 
 
 def _wake_status_all():
@@ -207,15 +217,15 @@ def _finish_all():
 
 
 def _install_hooks():
-    global _hooks_installed
-    if _hooks_installed:
-        return
-    _hooks_installed = True
-
-    atexit.register(_finish_all)
-    _hook_exceptions()
-    # Python allows to set the signal handlers in the main thread only
-    if threading.current_thread() is threading.main_thread():
+    global _hooks_installed, _signals_hooked
+    if not _hooks_installed:
+        _hooks_installed = True
+        atexit.register(_finish_all)
+        _hook_exceptions()
+    # Python allows to set the signal handlers in the main thread only. If the first suite starts in another one,
+    # then the next start in the main thread sets them
+    if not _signals_hooked and threading.current_thread() is threading.main_thread():
+        _signals_hooked = True
         for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
             if hasattr(signal, name):
                 _hook_signal(getattr(signal, name))

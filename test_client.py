@@ -1,12 +1,15 @@
 #!/usr/bin/env python
 
-"""Checks what ptSuite sends to a fake server: attached files, hosts, and long texts"""
+"""Checks what ptSuite sends to a fake server: attached files, hosts, and long texts, and how it loads a job"""
 
 import bz2
+import datetime
 import json
 import os
 import platform
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,8 +17,11 @@ import uuid
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
+from urllib.parse import parse_qs
 
-from perftrackerlib.client import MAX_TEXT_LEN, ptHost, ptRuntimeException, ptSuite, ptTest, ptVM
+from perftrackerlib.client import MAX_TEXT_LEN, ptArtifact, ptComponent, ptHost, ptJsonEncoder, ptProduct
+from perftrackerlib.client import ptRuntimeException, ptServer
+from perftrackerlib.client import ptSuite, ptTest, ptVM, get_timestamp_from_datetime, pt_float
 from perftrackerlib.helpers.ptshell import Hw
 
 
@@ -28,7 +34,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self._answer(200, [{'id': 7, 'name': 'Test'}])
+        code, data = getattr(self.server, 'get_answer', (200, [{'id': 7, 'name': 'Test'}]))
+        if data is None:  # not a json
+            self.send_response(code)
+            self.send_header('Content-Length', '24')
+            self.end_headers()
+            self.wfile.write(b'<html>Bad gateway</html>')
+        else:
+            self._answer(code, data)
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
@@ -207,6 +220,221 @@ class ClientTest(unittest.TestCase):
         self.assertEqual([len(job['cmdline']), len(sent['cmdline']), len(sent['description'])], [MAX_TEXT_LEN] * 3)
         self.assertEqual(len(sent['tag']), 1100)  # a cut tag could be equal to another one
         self.assertEqual(len(test.cmdline), 2000)  # execute() needs all of it
+
+    # Tests and nodes
+
+    def test_the_same_test(self):
+        test = ptTest('t', group='g', scores=[1])
+        self.assertEqual(test, ptTest('t', group='g', scores=[2]))
+        self.assertNotEqual(test, ptTest('t', group='other'))
+        self.assertNotEqual(test, None)
+        self.assertEqual(len({test, test, ptTest('t', group='g')}), 2)
+
+    def test_tests_with_a_dash_in_the_names(self):
+        self.suite.addTest(ptTest('a-b', group='c', scores=[1]))
+        self.suite.addTest(ptTest('a', group='b-c', scores=[2]))
+        self.assertEqual([t.scores for t in self.suite.tests], [[1.0], [2.0]])
+        self.assertIs(self.suite.getTest('a', group='b-c'), self.suite.tests[1])
+
+    def test_more_results_of_the_same_test(self):
+        self.suite.addTest(ptTest('t', scores=[1], deviations=[0.1]))
+        self.suite.addTest(ptTest('t', scores=[2], deviations=[0.2]))
+        self.suite.addTest(ptTest('next', scores=[5], deviations=[0.5]))
+        self.suite.addTest(ptTest('next', scores=[6]))
+        self.assertEqual([(t.seq_num, t.scores, t.deviations) for t in self.suite.tests],
+                         [(1, [1.0, 2.0], [0.1, 0.2]), (2, [5.0, 6.0], [])])
+        for test in self.suite.tests:
+            test.validate()
+
+    def test_arguments_of_the_nodes(self):
+        component = ptComponent('db', version='1.2', links={'docs': 'http://docs'})
+        self.assertEqual((component.version, component.links, component.node_type),
+                         ('1.2', {'docs': 'http://docs'}, 'service'))
+        self.assertEqual(ptHost('h', numa_nodes=2).numa_nodes, 2)
+        self.assertEqual((ptProduct('p').version, ptProduct('p', 1.5).version), (None, '1.5'))
+
+    def test_grafana_links(self):
+        self.suite.addGrafanaLink('http://grafana.domain/d/abc/my-dashboard?orgId=1')
+        self.suite.addGrafanaLink('http://grafana.domain')
+        self.assertEqual(sorted(self.suite.links), ['Grafana metrics', 'Grafana metrics my-dashboard'])
+        self.assertRegex(self.suite.links['Grafana metrics my-dashboard'], r'\?orgId=1&from=\d+&to=\d+$')
+        self.assertRegex(self.suite.links['Grafana metrics'], r'^http://grafana.domain\?from=\d+&to=\d+$')
+
+    def test_validation_with_optimization(self):
+        code = "from perftrackerlib.client import ptTest\nptTest('t', status='DONE')"
+        result = subprocess.run([sys.executable, '-O', '-c', code], stderr=subprocess.PIPE, text=True,
+                                cwd=os.path.dirname(os.path.abspath(__file__)))
+        self.assertIn('AssertionError: status must be one of', result.stderr)
+
+    # Scores
+
+    def test_negative_scores(self):
+        self.assertEqual([pt_float(v) for v in (-150.4, -99.94, -3.2, -0.5, -1e-9, 0, 1e-9, 0.5, 3.2, 150.4)],
+                         [-150, -99.9, -3.2, -0.5, 0, 0, 0, 0.5, 3.2, 150])
+        self.assertEqual(ptTest('t', scores=[-3.2, 4]).scores, [-3.2, 4.0])
+
+    # Secrets
+
+    def test_ssh_password_is_not_sent(self):
+        node = self.suite.addNode(ptHost('h1', ip='10.0.0.1', ssh_user='root', ssh_password='S3cret'))
+        self.assertEqual(node.ssh_password, 'S3cret')
+        self.assertNotIn('S3cret', self.suite.toJson())
+        self.assertNotIn('password', self.suite.toJson())
+        node.ssh_password = 'An0ther'
+        self.assertNotIn('An0ther', self.suite.toJson())
+
+    # Artifacts
+
+    def posted_fields(self):
+        return [{key: values[0] for key, values in parse_qs(body.decode()).items()}
+                for _, _, body in self.server.requests]
+
+    def test_link_and_unlink(self):
+        artifact = self.suite.addArtifact()
+        artifact.link(['u1', 'u2'])
+        artifact.unlink(['u1'])
+        self.assertEqual(self.posted_fields()[-1], {'unlinked_uuids': '["u1"]'})
+        self.assertEqual((artifact.linked_uuids, artifact.unlinked_uuids), ({'u2'}, {'u1'}))
+        artifact.link(['u1'])
+        self.assertEqual((artifact.linked_uuids, artifact.unlinked_uuids), ({'u1', 'u2'}, set()))
+
+    def test_artifact_update_keeps_what_is_not_given(self):
+        artifact = self.suite.addArtifact()
+        artifact.description = 'new text'
+        artifact.update()
+        self.assertEqual(self.posted_fields()[-1],
+                         {'description': 'new text', 'linked_uuids': '[]', 'unlinked_uuids': '[]'})
+        artifact.inline, artifact.ttl_days = False, 0
+        artifact.update()
+        self.assertEqual({key: self.posted_fields()[-1].get(key) for key in ('inline', 'ttl_days')},
+                         {'inline': 'False', 'ttl_days': '0'})
+
+    def test_list_of_artifacts(self):
+        item = {'ttl_days': 1, 'description': '', 'uploaded_dt': '2026-01-01', 'expires_dt': '2026-01-02',
+                'mime': 'text/plain', 'filename': 'f', 'size': 1, 'inline': True, 'compression': False}
+        self.server.get_answer = (200, [dict(item, uuid=str(n)) for n in range(5)])
+        artifact = ptArtifact(self.suite.pt_server)
+        self.assertEqual([a.uuid for a in artifact.list(limit=2, offset=1)[1]], ['1', '2'])
+        self.assertEqual(len(artifact.list()[1]), 5)
+
+    def test_compressed_upload(self):
+        path = self.file('big.txt', 'line\n' * 500000)
+        artifact = ptArtifact(self.suite.pt_server, compression=True)
+        artifact.upload(path)
+        fields = self.uploaded_files()[-1][1]
+        self.assertEqual(bz2.decompress(fields['file']), b'line\n' * 500000)
+        self.assertEqual(fields['compression'], b'True')
+
+    def test_logs_that_can_not_be_uploaded_do_not_break_the_end(self):
+        suite = self.new_suite(pt_server_url='http://127.0.0.1:1')
+        suite._stdout_filename = self.file('stdout.txt', 'output')
+        suite._stdout_artifact = ptArtifact(suite.pt_server, filename='stdout.txt')
+        with self.assertLogs(level='WARNING') as logs:
+            suite.fini()
+        self.assertIn('stdout of the suite is not uploaded', logs.output[-1])
+        self.assertIsNone(suite._stdout_artifact)
+
+    # The server
+
+    def test_error_that_is_not_a_json(self):
+        self.server.get_answer = (502, None)
+        with self.assertLogs(level='ERROR'):
+            response = self.suite.pt_server.get('/0/artifact/')
+        self.assertEqual((response.status_code, response.json), (502, {'message': '<html>Bad gateway</html>'}))
+        self.server.get_answer = (200, None)
+        with self.assertRaises(ptRuntimeException):
+            self.suite.pt_server.get('/0/artifact/')
+
+    def test_server_that_does_not_answer(self):
+        silent = socket.socket()
+        self.addCleanup(silent.close)
+        silent.bind(('127.0.0.1', 0))
+        silent.listen(1)
+        server = ptServer('http://127.0.0.1:%d' % silent.getsockname()[1], timeout=0.3)
+        with self.assertRaises(ptRuntimeException):
+            server.get('/0/project/')
+        self.assertNotIn('timeout', self.suite.toJson())
+
+    def test_failed_list_of_projects(self):
+        self.server.get_answer = (500, {'message': 'oops'})
+        with self.assertLogs(level='ERROR'), self.assertRaisesRegex(ptRuntimeException, '500.*oops'):
+            self.suite.validateProjectName()
+
+    # Times
+
+    def test_time_zones(self):
+        utc = datetime.datetime(2026, 7, 1, 12, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(json.loads(json.dumps({'t': utc}, cls=ptJsonEncoder))['t'], '2026-07-01T12:00:00+00:00')
+        self.assertEqual(get_timestamp_from_datetime(utc), int(utc.timestamp() * 1000))
+        for month in (1, 7):  # with and without the daylight saving time
+            local = datetime.datetime(2026, month, 1, 12, 0)
+            sent = json.loads(json.dumps({'t': local}, cls=ptJsonEncoder))['t']
+            self.assertEqual(datetime.datetime.fromisoformat(sent).timestamp(), local.timestamp())
+            self.assertEqual(get_timestamp_from_datetime(local), int(local.timestamp() * 1000))
+
+    # --pt-to-file
+
+    def test_to_file_without_a_project(self):
+        path = self.file('job.json', '')
+        suite = ptSuite(save_to_file=path)
+        suite.addTest(ptTest('t', scores=[1]))
+        self.assertTrue(suite.upload())
+        with open(path) as f:
+            self.assertEqual([t['tag'] for t in json.load(f)['tests']], ['t'])
+        self.assertEqual(self.server.requests, [])
+
+    # initFromJson()
+
+    def test_init_from_json(self):
+        begin, end = datetime.datetime(2026, 1, 1, 10, 0), datetime.datetime(2026, 1, 1, 11, 0)
+        saved = self.new_suite(job_title='Saved job', begin=begin, end=end)
+        host = saved.addNode(ptHost('h1', model='M1', cpus=8, ram_gb=2))
+        vm = host.addNode(ptVM('vm1', virt_type='KVM VM', disk_iops=6000, disk_mbps=145))
+        vm.addNode(ptComponent('db', version='1.2'))
+        saved_vm = json.loads(saved.toJson())['env_nodes'][0]['children'][0]
+        self.assertEqual((saved_vm['disk_iops'], saved_vm['disk_mbps']), (6000, 145))
+        self.assertNotIn('disk_iops', saved_vm['children'][0])  # no limit is not sent
+        with self.assertRaisesRegex(AssertionError, 'disk_iops'):
+            ptVM('vm2', disk_iops='fast')
+        saved.addTest(ptTest('t1', group='g', category='c', scores=[1.5, 2.5], begin=begin, end=end, duration_sec=5))
+        saved.addTest(ptTest('t2', group='g', scores=[3], less_better=True, status='FAILED'))
+        saved.planTests('t1', ['c', 'd'], group='g')
+
+        suite = self.new_suite()
+        suite.initFromJson(json.loads(saved.toJson()))
+        self.assertEqual((suite.job_title, suite.begin, suite.end, str(suite.uuid)),
+                         ('Saved job', begin, end, str(saved.uuid)))
+        self.assertEqual([(type(t), t.tag, t.scores, t.status, t.seq_num) for t in suite.tests],
+                         [(ptTest, 't1', [1.5, 2.5], 'SUCCESS', 1), (ptTest, 't2', [3.0], 'FAILED', 2)])
+        self.assertEqual((suite.tests[0].begin, suite.tests[0].end, suite.tests[0].duration_sec), (begin, end, 5))
+        self.assertIs(suite.getTest('t1', group='g', category='c'), suite.tests[0])
+        self.assertEqual(suite.planned_tests, saved.planned_tests)
+        loaded_host = suite.env_nodes[0]
+        self.assertEqual((type(loaded_host), loaded_host.name, loaded_host.model, loaded_host.cpus, loaded_host.ram_mb),
+                         (ptHost, 'h1', 'M1', 8, 2048))
+        self.assertEqual([(n.name, n.node_type, n.disk_iops, n.disk_mbps) for n in loaded_host.children],
+                         [('vm1', 'KVM VM', 6000, 145)])
+        self.assertEqual([(n.name, n.version) for n in loaded_host.children[0].children], [('db', '1.2')])
+        # The server is the one of this suite
+        self.assertEqual(suite.pt_server.url, 'http://127.0.0.1:%d' % self.server.server_port)
+
+        # The loaded job is the same job, with the same times
+        self.assertEqual(json.loads(suite.toJson()), json.loads(saved.toJson()))
+        suite.project_id = 7
+        self.assertEqual(suite._heartbeatRequest()[1]['progress_done'], None)
+        suite.upload()
+        self.assertEqual(suite.end, end)
+        suite.addTest(ptTest('t3', scores=[1]))
+        self.assertEqual(suite.tests[-1].seq_num, 3)
+
+    def test_init_from_json_with_a_time_zone(self):
+        suite = self.new_suite()
+        suite.initFromJson({'begin': '2026-07-01T12:00:00+00:00', 'tests': [{'tag': 't', 'scores': [1]}]})
+        self.assertIsNone(suite.begin.tzinfo)
+        utc = datetime.datetime(2026, 7, 1, 12, tzinfo=datetime.timezone.utc)
+        self.assertEqual(suite.begin.timestamp(), utc.timestamp())
+        with self.assertRaises(ptRuntimeException):
+            suite.initFromJson({'end': 'yesterday evening'})
 
 
 if __name__ == '__main__':

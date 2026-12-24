@@ -51,8 +51,8 @@ class TextTable:
             import curses
             curses.setupterm()
             return curses.tigetnum("colors") > 2
-        except (RuntimeError, ImportError):
-            # guess false in case of error
+        except Exception:
+            # guess false in case of error: no curses, or curses.error for an unknown terminal
             return False
 
     def _init_format(self):
@@ -83,13 +83,13 @@ class TextTable:
 
     def _format_value(self, column, val):
         if val is None:
-            s = ""
+            return ""
         try:
             if self._col_format and column in self._col_format:
                 val = self._col_format[column] % val
-        except RuntimeError:
-            pass
-        if isinstance(val, int) or isinstance(val, float) or isinstance(val, datetime.datetime) or val is None:
+        except (TypeError, ValueError):
+            pass  # e.g. a title of the column of numbers
+        if isinstance(val, int) or isinstance(val, float) or isinstance(val, datetime.datetime):
             s = str(val)
         elif sys.version_info[0] < 3 and isinstance(val, long):
             s = str(val)
@@ -175,3 +175,12 @@ if __name__ == "__main__":
     t.add_row(["Some very long string", 212.5, 0, 3221.0])
     t.add_row(["Some very very long string", 312.0, 20.5, 0.5])
     print("\n".join(t.get_lines()))
+
+    print("\nExample #3 (table with a column format and an empty cell):")
+    t = TextTable(col_format={1: "%.1f"})
+    t.add_row(["NAME", "SCORE"])
+    t.add_row(["first", 1.234])
+    t.add_row(["second", None])
+    lines = t.get_lines()
+    print("\n".join(lines))
+    assert [line.split() for line in lines] == [["NAME", "SCORE"], ["first", "1.2"], ["second"]]

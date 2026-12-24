@@ -38,12 +38,16 @@ jobs:
       - name: Start a perftracker server
         run: |
           docker build -t perftracker "https://github.com/perfguru87/perftracker.git#$PERFTRACKER_REF"
-          docker run -d --name perftracker -p 127.0.0.1:9000:8000 perftracker sh -c '
+          docker create --name perftracker -p 127.0.0.1:9000:8000 perftracker sh -c '
             python manage.py migrate --noinput &&
             python manage.py shell -c "from perftracker.models.project import ProjectModel as P
           for name in (\"Test\", \"Default project\"):
               P.objects.get_or_create(name=name, defaults={\"nav_prio\": 1})" &&
             exec python manage.py runserver 0.0.0.0:8000'
+          # Without this setting the server refuses all artifacts, and the tests of them check nothing
+          echo "ARTIFACTS_STORAGE_DIR = '/var/perftracker/artifacts'" > "$RUNNER_TEMP/settings_local.py"
+          docker cp "$RUNNER_TEMP/settings_local.py" perftracker:/usr/src/app/perftracker_django/settings_local.py
+          docker start perftracker
           for _ in $(seq 60); do
             curl -sf http://127.0.0.1:9000/api/v1.0/0/project/ && exit 0
             sleep 1

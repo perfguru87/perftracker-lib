@@ -8,7 +8,7 @@ __license__ = "MIT"
 from functools import wraps
 import logging
 
-from paramiko import SSHClient, AutoAddPolicy
+from paramiko import SSHClient, AutoAddPolicy, RejectPolicy
 from scp import SCPClient
 import citizenshell
 
@@ -257,7 +257,7 @@ class ptShell:
         if type:
             try:
                 return type(ret)
-            except ValueError:
+            except (TypeError, ValueError):  # TypeError: the command has failed, and ret is None
                 self._debug("ERROR: can't cast '%s' to '%s'" % (str(ret), str(type)))
                 return type()
         return ret
@@ -274,14 +274,19 @@ class ptShellFromFile(citizenshell.abstractshell.AbstractShell):
 
 
 class SecureShellEx(citizenshell.SecureShell):
-    def __init__(self, hostname, username, password=None, port=22, pkey=None, **kwargs):
+    def __init__(self, hostname, username, password=None, port=22, pkey=None, known_hosts_only=False, **kwargs):
+        """
+        known_hosts_only - refuse a host whose key is not in the known_hosts of the system. By default such a host is
+                           trusted, which suits test machines that are reinstalled often, but allows to impersonate it
+        """
         self._pkey = pkey
+        self._known_hosts_only = known_hosts_only
         super(SecureShellEx, self).__init__(hostname, username, password, port, **kwargs)
 
     def do_connect(self):
         self._client = SSHClient()
         self._client.load_system_host_keys()
-        self._client.set_missing_host_key_policy(AutoAddPolicy())
+        self._client.set_missing_host_key_policy(RejectPolicy() if self._known_hosts_only else AutoAddPolicy())
         self._client.connect(hostname=self._hostname, port=self._port, username=self._username,
                              password=self._password, key_filename=self._pkey)
         self._scp_client = SCPClient(self._client.get_transport())

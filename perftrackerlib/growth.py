@@ -1,0 +1,374 @@
+#!/usr/bin/env python
+
+"""
+A suite that shows what gets slower when the data grows. It repeats the whole list of tests:
+
+    round 1: all tests, the data grows by one batch
+    round 2: all tests, the data grows by one batch
+    ...      until the target size or the time limit
+
+Every round adds one point to every chart. The X axis is the planned size of the data before the test, so the charts of
+two runs always have the same X axis.
+
+    suite = ptGrowthSuite("My suite", unit="rows", batch=1000, target=10000, workers=[1, 8])
+
+    class Insert:
+        def grows(self, options):         # how many rows it adds, 0 if it only reads
+            return options.batch
+
+        def steps(self, options, size):   # the size is the planned number of rows before the test
+            for workers, rows in splitBatch(options.batch, options.workers).items():
+                tag = "Insert, %d workers" % workers
+                yield ptStep(tag, functools.partial(self.measure, tag, workers, rows), charts=[("Insert", tag)])
+
+        def measure(self, tag, workers, rows):
+            ...                           # the load
+            yield ptResult("Insert", tag, rate, "rows/sec")
+
+    options = suite.parse()
+    suite.describe("My product", "1.0")
+    sys.exit(suite.run([Insert(), ...]))
+"""
+
+__author__ = "perfguru87@gmail.com"
+__copyright__ = "Copyright 2026, The PerfTracker project"
+__license__ = "MIT"
+
+import datetime
+import logging
+import subprocess
+import time
+from dataclasses import dataclass, field
+from optparse import OptionParser
+from typing import Any, Callable
+
+from perftrackerlib.client import ptHost, ptSuite, ptTest, ptVM
+from perftrackerlib.metrics.run import ptRunMetrics
+
+
+def splitBatch(batch, workers, equal=False):
+    """
+    Divides a batch between the steps with these numbers of workers: {workers: items}. The sum is exactly the batch.
+
+    The parts are in proportion to the workers, so all steps take about the same time if the tested system scales well.
+    With equal parts, the step with one worker is longer.
+    """
+    if equal:
+        part, rest = divmod(batch, len(workers))
+        return {count: part + (number < rest) for number, count in enumerate(workers)}
+    parts = {count: max(1, round(batch * count / sum(workers))) for count in workers}
+    parts[max(workers)] += batch - sum(parts.values())
+    return parts
+
+
+def gitVersion(folder):
+    """The commit of a git repository: '5cc0b36', or '5cc0b36+changes' if its files have changes. None on errors"""
+    def git(*args):
+        return subprocess.run(('git',) + args, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              check=True).stdout.decode().strip()
+    try:
+        return git('rev-parse', '--short', 'HEAD') + ('+changes' if git('status', '--porcelain', '-uno') else '')
+    except (OSError, subprocess.CalledProcessError) as e:
+        logging.warning("the version of %s is unknown: %s" % (folder, e))
+        return None
+
+
+@dataclass
+class ptResult:
+    """One point of one chart"""
+
+    group: str
+    tag: str
+    score: float
+    metrics: str
+    less_better: bool = False
+    errors: int = 0
+    loops: int = 0
+    # When the load ran: datetime or Unix time. Only the usage of the CPU, memory, etc of this time belongs to the test.
+    # By default it is the time of ptStep.run()
+    begin: Any = None
+    end: Any = None
+    attribs: dict = field(default_factory=dict)
+    # What the test does, and the command that made the load
+    description: str = ""
+    cmdline: str = ""
+
+
+@dataclass
+class ptStep:
+    """
+    One measurement. It lasts from the first begin to the last end of its results.
+
+    run    - returns or yields ptResult. There can be several, for example a rate and a latency
+    charts - [(group, tag)] of these results. They are known before the run, for its plan
+    """
+
+    name: str
+    run: Callable
+    charts: list
+    # What the step does, PerfTracker shows it while the step is running
+    description: str = ""
+
+
+class ptGrowthSuite:
+    """
+    Runs the tests in rounds, and reports to PerfTracker. A test is any object with:
+
+        grows(options)       - how many items it adds to the data, 0 for a test that only reads
+        steps(options, size) - returns its ptSteps. The size is the planned size of the data before the test. The suite
+                               calls it for all rounds before the run, so it must not touch the tested system
+        prepare()            - optional, the suite calls it before the steps of the test in every round
+
+    Attributes: suite (ptSuite), parser (OptionParser, to add more options before parse()), options (after parse()),
+    run_id (after parse(), the label `run` of the metrics)
+    """
+
+    def __init__(self, name, unit, batch, target, workers=None, quick=None, metrics_url='', grafana_url='',
+                 disk_path=None, **kwargs):
+        """
+        unit        - what the data consists of, in plural: 'rows'
+        batch       - how many of them one test adds in a round
+        target      - the size of the data to stop at
+        workers     - steps of a test that adds data: [1, 8, 64]. By default there is no option --workers
+        quick       - options of a short run to check the suite: {'batch': 100, 'target': 1000, 'workers': '1,8'}
+        metrics_url - VictoriaMetrics, see ptRunMetrics. By default there are no metrics
+        grafana_url - for the links to the dashboards
+        disk_path   - any path on the disk whose used space to measure
+        kwargs      - for ptSuite: pt_server_url, project_name, etc
+        """
+        self.unit = unit
+        self.options = None
+        self.run_id = None
+        self.failed = 0
+        self._quick = quick or {}
+        self._disk_path = disk_path
+        self._dashboards = {}
+        self._metrics = None
+        self._after_round = None
+        self._current = None
+        self._upload_failed = False
+        self._done = self._total = 0
+        self.suite = ptSuite(**dict({'suite_name': name, 'suite_ver': '1', 'job_title': name}, **kwargs))
+
+        self.parser = OptionParser(usage="%prog [options]")
+        add = self.parser.add_option
+        add('-v', '--verbose', action='store_true', help="show more messages")
+        add('--quick', action='store_true', help="a short run to check the suite: %s" % self._quick)
+        add('--batch', type=int, default=batch, help="%s that one test adds in a round, default %%default" % unit)
+        if workers:
+            add('--workers', default=','.join(map(str, workers)),
+                help="steps of a test that adds data, each has this number of workers, default %default")
+        add('--target', type=int, default=target, help="stop at this number of %s, default %%default" % unit)
+        add('--time-limit', type=float, default=0,
+            help="start no new round after this time (minutes), default: no limit")
+        add('--pause', type=float, default=2, help="pause before each step of a test (seconds), default %default")
+        add('--metrics-url', default=metrics_url,
+            help="VictoriaMetrics of PerfTracker, empty to collect no metrics, default '%default'")
+        add('--grafana-url', default=grafana_url, help="for the links in the job, default '%default'")
+        self.suite.addOptions(self.parser)
+
+    def parse(self, args=None):
+        """Reads the command line, and sets up the logging. Returns the options"""
+        options, rest = self.parser.parse_args(args)
+        if options.quick:
+            # The options of the command line are stronger than the ones of --quick
+            self.parser.set_defaults(**self._quick)
+            options, rest = self.parser.parse_args(args)
+        if rest:
+            self.parser.error("unknown arguments: %s" % rest)
+        if options.batch < 1:
+            self.parser.error("--batch must be at least 1")
+        if hasattr(options, 'workers'):
+            try:
+                options.workers = sorted({int(count) for count in options.workers.split(',')})
+            except ValueError:
+                self.parser.error("--workers must be numbers: 1,8,64")
+            if options.workers[0] < 1 or options.batch < sum(options.workers):
+                self.parser.error("a batch needs at least one item for each worker")
+        logging.basicConfig(level=logging.DEBUG if options.verbose else logging.INFO,
+                            format='%(asctime)s %(levelname).3s %(message)s', datefmt='%H:%M:%S')
+        logging.getLogger('urllib3').setLevel(logging.WARNING)
+        self.options = options
+        self.suite.handleOptions(options)
+        self.run_id = str(self.suite.uuid)[:8]
+        return options
+
+    def describe(self, product, version=None, params=None, dashboards=None, docker=False):
+        """
+        Adds the tested product, this computer, and the settings of the run to the job. Registers the computer on the
+        page 'Hosts' of PerfTracker.
+
+        version    - for example gitVersion(folder)
+        params     - more settings: {'storage': 'PostgreSQL 18'}
+        dashboards - more dashboards of Grafana for the links of the job: {'Grafana: my product': 'its uid'}
+        docker     - True if the tested product runs in Docker on this computer. If Docker has a virtual machine, then
+                     the job shows this machine, because the tests can use only its CPUs and memory
+        """
+        # The command line is stronger, see --pt-product-name and --pt-product-version
+        self.suite.product_name = self.suite.product_name or product
+        self.suite.product_ver = self.suite.product_ver or version
+        settings = {'batch': self.options.batch}
+        if hasattr(self.options, 'workers'):
+            settings['workers'] = self.options.workers
+        settings.update(params or {})
+        text = ', '.join('%s=%s' % item for item in settings.items())
+        computer = ptHost.local(params=text)
+        self.suite.registerHost(computer)
+        # PerfTracker shows the topology next to the number of CPUs, and the model of the CPU says more there
+        machine = ptVM.localDocker(computer, params=text, cpus_topology=computer.cpu_info) if docker else None
+        self.suite.addNode(machine or computer)
+        self._dashboards = dashboards or {}
+
+    def run(self, tests, after_round=None):
+        """
+        Runs the rounds. Returns the exit code: 1 if a test has errors.
+
+        after_round - is called after every round, for example to attach the log of the server while the job is running
+        """
+        self._after_round = after_round
+        self._metrics = ptRunMetrics(self.suite, self.options.metrics_url, self.options.grafana_url,
+                                     disk_path=self._disk_path)
+        self._metrics.start(self._dashboards)
+        try:
+            return self._run(tests)
+        finally:
+            self._metrics.stop()
+
+    def reportCommand(self, cmdline):
+        """PerfTracker shows this command while the current step is running. Can be on_start of ptK6"""
+        if self._current:
+            self._current['cmdline'] = cmdline
+            self._reportCurrent()
+
+    def _run(self, tests):
+        options = self.options
+        started = time.monotonic()
+        rounds = self._plan(tests)
+        self._done, self._total = 0, sum(len(step.charts) for steps in rounds for _, _, step in steps)
+        logging.info("the plan: %d rounds, %d results" % (len(rounds), self._total))
+        # Only a whole upload has the plan. Without it, the charts of the first round have no final X axis
+        self._upload()
+        for number, steps in enumerate(rounds, 1):
+            size = steps[0][1]
+            minutes = (time.monotonic() - started) / 60
+            if options.time_limit and minutes >= options.time_limit:
+                logging.info("the time limit is reached at %d %s" % (size, self.unit))
+                break
+            logging.info("round %d of %d, %d %s" % (number, len(rounds), size, self.unit))
+            try:
+                previous = None
+                for test, size, step in steps:
+                    self._reportProgress(started)
+                    if test is not previous and hasattr(test, 'prepare'):
+                        test.prepare()
+                    previous = test
+                    self._runStep(step, size)
+                    self._done += len(step.charts)
+            finally:
+                # After an error, the job keeps the results until now
+                self._metrics.sendUsage()
+                # A server that is down for a while must not end a long run, the next upload has all the results
+                self._upload_failed = self._upload(must_succeed=False) is False
+                self._finishRound()
+        self.suite.setProgress(self._total, self._total)
+        if self._upload_failed:
+            self._upload()  # the last chance, and the run must fail if the results are not saved
+        logging.info("finished in %.1f min, %d results with errors" % (
+            (time.monotonic() - started) / 60, self.failed))
+        return 1 if self.failed else 0
+
+    def _finishRound(self):
+        if not self._after_round:
+            return
+        try:
+            self._after_round()
+        except Exception as e:  # the results are more important than a file
+            logging.warning("the work after this round failed: %s" % e)
+
+    def _plan(self, tests):
+        """
+        Goes through the whole run without any load, and tells PerfTracker the X axis of every chart.
+        Returns the rounds, each one is a list of (test, size of the data before it, step)
+        """
+        if not any(test.grows(self.options) > 0 for test in tests):
+            raise ValueError("no test adds data, the suite would never end")
+        rounds, categories, size = [], {}, 0
+        while size < self.options.target:
+            steps = []
+            for test in tests:
+                for step in test.steps(self.options, size):
+                    steps.append((test, size, step))
+                    for chart in step.charts:
+                        categories.setdefault(tuple(chart), []).append(self._category(size))
+                size += test.grows(self.options)
+            if not steps:
+                raise ValueError("the tests have no steps")
+            rounds.append(steps)
+        for (group, tag), names in categories.items():
+            self.suite.planTests(tag, names, group=group)
+        return rounds
+
+    def _category(self, size):
+        return '%d %s' % (size, self.unit)
+
+    def _reportProgress(self, started):
+        """Shows the part of the results that are ready, or the used part of the time limit if it will end the run"""
+        done = self._done
+        if self.options.time_limit:
+            used = (time.monotonic() - started) / 60 / self.options.time_limit
+            # The round that has begun before the limit still has to finish
+            done = max(done, self._total * min(used, 0.99))
+        self.suite.setProgress(done, self._total)
+
+    def _reportCurrent(self):
+        self.suite.setCurrentTest(**(self._current or {'tag': None}))
+
+    def _runStep(self, step, size):
+        # The tested system finishes its background work, and the steps are easy to tell apart in Grafana
+        time.sleep(self.options.pause)
+        self._current = {'tag': step.name, 'group': step.charts[0][0] if step.charts else None,
+                         'category': self._category(size), 'description': step.description}
+        self._reportCurrent()
+        run_begin = time.time()
+        try:
+            results = list(step.run())
+        finally:
+            self._current = None
+            self._reportCurrent()
+        run_end = time.time()
+        if {(result.group, result.tag) for result in results} != {tuple(chart) for chart in step.charts}:
+            logging.warning("step '%s' gave other charts than planned, the progress is not exact" % step.name)
+        if not results:
+            return
+        for result in results:
+            result.begin = self._datetime(run_begin if result.begin is None else result.begin)
+            result.end = self._datetime(run_end if result.end is None else result.end)
+        # Not the time around run(), if the results know better: it also starts the load tool, waits for background work
+        begin, end = min(result.begin for result in results), max(result.end for result in results)
+        self._metrics.addStep(step.name, size, begin, end)
+        for result in results:
+            self._addResult(step, result, size, begin, end)
+
+    @staticmethod
+    def _datetime(moment):
+        """With the time zone of this computer, like everything in the job"""
+        if not isinstance(moment, datetime.datetime):
+            moment = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc)
+        return moment.astimezone()
+
+    def _addResult(self, step, result, size, begin, end):
+        self.failed += bool(result.errors)
+        logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
+                                                 " ERRORS: %s" % result.errors if result.errors else ""))
+        test = ptTest(
+            result.tag, group=result.group, category=self._category(size), metrics=result.metrics,
+            scores=[result.score], less_better=result.less_better, errors=result.errors, loops=int(result.loops),
+            duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
+            attribs={key: str(value) for key, value in result.attribs.items()},
+            description=result.description, cmdline=result.cmdline)
+        self._metrics.addTest(test, step.name, size, score=result.score)
+        self.suite.addTest(test)
+
+    def _upload(self, must_succeed=True):
+        self._metrics.updateLinks()
+        return self.suite.upload(must_succeed=must_succeed)

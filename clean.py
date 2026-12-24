@@ -21,7 +21,7 @@ def clean_all():
     clean_one("rm -rf '%s/test/__pycache__/'" % root)
     clean_one("rm -rf '%s/build/'" % root)
     clean_one("rm -rf '%s/dist/'" % root)
-    clean_one("rm -rf '%s/perftracerlib.egg-info'" % root)
+    clean_one("rm -rf '%s/perftrackerlib.egg-info'" % root)
     clean_one(r"find %s/ -name \*.pyc | xargs rm -f" % root)
 
 

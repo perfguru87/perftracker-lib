@@ -60,9 +60,10 @@ def run(opts, args, abort):
         artifact.filename = filename
         artifact.mime = opts.mime
         artifact.description = opts.description
+        # None: 'update' doesn't change what is not given, 'upload' of a new artifact gets the defaults of the server
         artifact.ttl_days = opts.ttl
-        artifact.inline = opts.inline
-        artifact.compression = opts.compression
+        artifact.inline = True if opts.inline else None
+        artifact.compression = True if opts.compression else None
 
         if args[0] == "upload":
             resp = artifact.upload(filepath)
@@ -116,7 +117,10 @@ def run(opts, args, abort):
     else:
         abort()
 
-    print("status: %d - %s" % (resp.status_code, resp.json['message']))
+    message = resp.json.get('message', '') if isinstance(resp.json, dict) else resp.json
+    print("status: %d - %s" % (resp.status_code, message))
+    if resp.status_code != httplib.OK:
+        sys.exit(1)
 
 
 def main():
@@ -146,7 +150,8 @@ def main():
                                                                    "download")
     og.add_option("-i", "--inline", default=False, action="store_true", help="inline view in browser "
                                                                              "(do not download on click)")
-    og.add_option("-t", "--ttl", default=180, help="time to live (days), default=%default, 0 - infinite")
+    og.add_option("-t", "--ttl", type="int", default=None,
+                  help="time to live (days), default=180 for a new artifact, 0 - infinite")
     op.add_option_group(og)
 
     opts, args = op.parse_args()
