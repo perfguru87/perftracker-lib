@@ -7,7 +7,9 @@ __license__ = "MIT"
 
 import sys
 import os
+import mimetypes
 import optparse
+import platform
 import requests
 import json
 import datetime
@@ -15,6 +17,7 @@ import uuid
 import inspect
 import logging
 import shlex
+import shutil
 import subprocess
 import bz2
 import random
@@ -41,6 +44,11 @@ else:
 
 API_VER = '1.0'
 PT_SERVER_DEFAULT_URL = "http://127.0.0.1:9000"
+
+# The longest texts that the server can store, it refuses the whole job if one of them is longer
+MAX_TEXT_LEN = 1024
+MAX_ARTIFACT_NAME_LEN = 128
+MAX_ARTIFACT_DESCRIPTION_LEN = 256
 
 TEST_STATUSES = ['NOTTESTED', 'SKIPPED', 'INPROGRESS', 'SUCCESS', 'FAILED']
 
@@ -93,6 +101,8 @@ class ptJsonEncoder(json.JSONEncoder):
                     val = val.decode(errors='ignore').encode('utf-8')
                 except AttributeError as e:
                     pass
+                if key in getattr(obj, '_cut_texts', ()):
+                    val = val[:MAX_TEXT_LEN]
             j[key] = val
         return j
 
@@ -304,6 +314,8 @@ class ptArtifact:
 
 
 class ptTest:
+    _cut_texts = ('cmdline', 'description')  # ptJsonEncoder cuts them to MAX_TEXT_LEN
+
     def __init__(self, tag=None, uuid1=None, group=None, binary=None, cmdline=None, description=None,
                  loops=None, scores=None, deviations=None, category=None, metrics="loops/sec",
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
@@ -519,20 +531,65 @@ class ptEnvNode:
 
 
 class ptHost(ptEnvNode):
-    def __init__(self, name=None, model=None, hw_uuid=None, serial_num=None, numa_nodes=None, **kwargs):
+    def __init__(self, name=None, model=None, hw_uuid=None, serial_num=None, numa_nodes=None, vendor=None, **kwargs):
         ptEnvNode.__init__(self, name=name, **kwargs)
         self.node_type = "Host"
+        self.vendor = vendor
         self.model = model
         self.hw_uuid = hw_uuid
         self.serial_num = serial_num
 
         if self._scan_info and self._shell:
+            if not self.vendor:
+                self.vendor = self._shell.hw_info.vendor
             if not self.model:
                 self.model = self._shell.hw_info.model
             if not self.hw_uuid:
                 self.hw_uuid = self._shell.hw_info.uuid
             if not self.serial_num:
                 self.serial_num = self._shell.hw_info.serial
+
+    @classmethod
+    def local(cls, name=None, **kwargs):
+        """
+        The computer that runs this code, with its OS and hardware. The arguments are the same as in ptHost, and are
+        stronger than what is found.
+
+        Unlike scan_info=True, it does not send the identifiers of the hardware: hw_uuid is made of a hash, and
+        serial_num is empty. hw_uuid is the same for all runs on this computer.
+        """
+        hw = ptShell().hw_info
+        hostname = platform.node()
+        found = {
+            'hostname': hostname,
+            'hw_uuid': str(uuid.uuid5(uuid.NAMESPACE_OID, hw.machine_id or hostname)),
+            'version': _localOs(),
+            'vendor': hw.vendor,
+            'model': hw.model,
+            'cpus': hw.cpu_count or os.cpu_count(),
+            'cpus_topology': hw.cpu_topology,
+            'cpu_info': hw.cpu_info,
+            'disk_gb': int(shutil.disk_usage(os.path.abspath(os.sep)).total / 1e9),
+        }
+        if not kwargs.get('ram_gb'):
+            found['ram_mb'] = int(round(hw.ram_kb / 1024))
+        found.update(kwargs)
+        return cls(name or hostname.split('.')[0], **found)
+
+
+def _localOs():
+    """The name of the OS, its kernel and architecture: 'Ubuntu 24.04.4 LTS, 6.8.0-60-generic x86_64'"""
+    name = platform.system()
+    if name == 'Darwin':
+        name = 'macOS %s' % platform.mac_ver()[0]
+    elif name == 'Linux':
+        try:
+            with open('/etc/os-release') as f:
+                name = next((line.split('=', 1)[1].strip().strip('"\'') for line in f
+                             if line.startswith('PRETTY_NAME=')), name)
+        except OSError:
+            pass
+    return '%s, %s %s' % (name, platform.release(), platform.machine())
 
 
 class ptVM(ptEnvNode):
@@ -559,6 +616,8 @@ class ptProduct:
 
 
 class ptSuite:
+    _cut_texts = ('cmdline',)  # ptJsonEncoder cuts it to MAX_TEXT_LEN
+
     def __init__(self, job_title='job title', project_name=None, cmdline=None,
                  product_name=None, product_ver=None, regression_name=None,
                  suite_name=None, suite_ver=None,
@@ -613,6 +672,7 @@ class ptSuite:
         self._stderr_filename = None
         self._stdout_artifact = None
         self._stderr_artifact = None
+        self._attached = {}  # {file name: ptArtifact} from attachFile()
 
         self._heartbeat_enabled = heartbeat
         self._live_results = live_results
@@ -815,6 +875,80 @@ class ptSuite:
 
     def addArtifact(self, uuid1=None):
         return ptArtifact(pt_server=self.pt_server, uuid1=uuid1)
+
+    def attachFile(self, filepath, description='', filename=None, mime=None, inline=True, ttl_days=180):
+        """
+        Uploads a file and links it to the job. Another call with the same file name replaces the file, so a suite can
+        attach a log many times while it grows.
+
+        filename - name of the file on the server, by default the same as in filepath
+        mime     - by default it is guessed from the file name
+        inline   - show the file in the browser, otherwise download it
+
+        Returns the ptArtifact, or None if the job is not uploaded to a server (see upload()), or if the server is
+        configured to store no artifacts.
+        """
+        if self._save_to_file or not self.project_name:
+            return None
+        filename = (filename or os.path.basename(filepath))[-MAX_ARTIFACT_NAME_LEN:]  # keep the extension
+        artifact = self._attached.get(filename) or self.addArtifact()
+        artifact.filename = filename
+        artifact.description = description[:MAX_ARTIFACT_DESCRIPTION_LEN]
+        # The server doesn't know what a .log is, and a browser would download it
+        artifact.mime = 'text/plain' if filename.endswith('.log') else mimetypes.guess_type(filename)[0]
+        artifact.mime = mime or artifact.mime
+        artifact.inline = inline
+        artifact.compression = True
+        artifact.ttl_days = ttl_days
+        artifact.linked_uuids = {str(self.uuid)}
+
+        response = artifact.upload(filepath)
+        if response.status_code == httplib.NOT_IMPLEMENTED:
+            logging.warning("the file %s is not attached, the perftracker server doesn't store artifacts" % filepath)
+            return None
+        if response.status_code != httplib.OK:
+            raise ptRuntimeException("can't attach the file %s, status %d: %s" %
+                                     (filepath, response.status_code, response.text))
+        self._attached[filename] = artifact
+        return artifact
+
+    def registerHost(self, host):
+        """
+        Adds the host to the page 'Hosts' of the server, or updates its OS and hardware there. What people edit on this
+        page stays. The server finds the host by its hw_uuid. It also links the jobs to the host, so call this method
+        before the first upload():
+
+            host = suite.addNode(ptHost.local())
+            suite.registerHost(host)
+
+        Returns the id of the host. If it can't be registered, then it logs a warning and returns None: the tests can
+        run without it.
+        """
+        assert isinstance(host, ptHost)
+        if self._save_to_file or not self.project_name:
+            return None
+        # name on the server: (value, the longest text)
+        fields = {'hw_uuid': (host.hw_uuid, None), 'name': (host.name, 64),
+                  'hostname': (host.hostname or host.name, 256),
+                  'os': (host.version, 128), 'vendor': (host.vendor, 64), 'model': (host.model, 128),
+                  'cpu_info': (host.cpu_info, 64), 'ram_info': (host.ram_info, 64), 'cpus_count': (host.cpus, None),
+                  'ram_gb': (round((host.ram_mb or 0) / 1024.0, 1), None),
+                  'storage_tb': (round((host.disk_gb or 0) / 1000.0, 2), None)}
+        profile = {key: value[:length] if length else value for key, (value, length) in fields.items() if value}
+        try:
+            if not self.project_id:
+                self.validateProjectName()
+            response = self.pt_server.post('%d/hw_farm/' % self.project_id, data=json.dumps(profile))
+            answer = response.json if isinstance(response.json, dict) else {}
+            if response.status_code == httplib.OK and 'id' in answer:
+                logging.info("the host %s is #%d in perftracker" % (host.name, answer['id']))
+                return answer['id']
+            # An old server ignores the data and returns the list of the hosts
+            reason = "the server is too old" if response.status_code == httplib.OK else answer.get('message', answer)
+        except (ptRuntimeException, requests.exceptions.RequestException) as e:
+            reason = e
+        logging.warning("the host %s is not registered in perftracker: %s" % (host.name, reason))
+        return None
 
     def initFromJson(self, json_obj):
         logging.debug("initializing data from json: %s" % str(json_obj))
@@ -1048,6 +1182,8 @@ def _coverage():
     vm1 = s1.addNode(ptVM("vm1", ip="192.168.100.1", version="CentOS 7.4", virt_type="KVM VM", cpus=4, ram_gb=32))
     vm2 = s1.addNode(ptVM("vm2", ip="192.168.100.2", version="CentOS 7.4", virt_type="KVM VM", cpus=4, ram_gb=32))
 
+    suite.registerHost(suite.addNode(ptHost.local()))
+
     vm1.addNode(ptComponent("backend", version="1.2.3"))
     vm2.addNode(ptComponent("database", version="10.0"))
 
@@ -1070,6 +1206,7 @@ def _coverage():
     a.inline = True
     a.upload(os.path.abspath(__file__))
     a.link([suite.uuid])
+    suite.attachFile(os.path.abspath(__file__), "The source of the client")
 
     suite.setProgress(1, 2)
     suite.upload()
