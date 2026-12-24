@@ -198,6 +198,35 @@ suite.upload()
   `perftrackerlib/metrics/usage.py`
 - If VictoriaMetrics is down, the suite goes on with warnings
 
+### Find out what gets slower when the data grows
+
+`ptGrowthSuite` repeats all tests in rounds. Every round adds one batch of data and one point to every chart, until the
+target size or the time limit. PerfTracker knows the X axis of all charts from the beginning, and shows the progress, the
+running test and the remaining time. The suite has the options `--quick`, `--batch`, `--workers`, `--target`,
+`--time-limit`, `--pause`, and sends its data to Grafana if you give it `--metrics-url`:
+
+```
+suite = ptGrowthSuite("My suite", unit="rows", batch=1000, target=10000, workers=[1, 8],
+                      quick={"batch": 100, "target": 300})
+
+class Search:
+    def grows(self, options):         # how many rows it adds
+        return 0
+
+    def steps(self, options, size):   # the size is the planned number of rows before the test
+        yield ptStep("Search", self.measure, charts=[("Search", "Search by name")])
+
+    def measure(self):
+        ...                           # the load
+        yield ptResult("Search", "Search by name", latency, "ms", less_better=True)
+
+options = suite.parse()
+suite.describe("My product", gitVersion("."))
+sys.exit(suite.run([Insert(), Search()]))
+```
+
+See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case

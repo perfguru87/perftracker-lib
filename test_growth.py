@@ -1,0 +1,270 @@
+#!/usr/bin/env python
+
+"""Checks the rounds, the plan and the results of ptGrowthSuite, without a server"""
+
+import contextlib
+import datetime
+import functools
+import io
+import logging
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from perftrackerlib import growth
+from perftrackerlib.client import ptHost, ptRuntimeException
+from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptResult, ptStep, splitBatch
+
+BEGIN = 1767323045.5  # 2026-01-02 03:04:05.5 UTC
+
+
+class Write:
+    """Two steps, the first one has two charts"""
+
+    def __init__(self, log):
+        self.log = log
+
+    def grows(self, options):
+        return options.batch
+
+    def prepare(self):
+        self.log.append('prepare')
+
+    def steps(self, options, size):
+        yield ptStep('write 1', functools.partial(self.measure, size), [('Write', 'rate'), ('Write', 'latency')])
+        yield ptStep('write 2', functools.partial(self.measure2, size), [('Write', 'rate 2')])
+
+    def measure(self, size):
+        self.log.append('write %d' % size)
+        yield ptResult('Write', 'rate', 12.345678, 'rows/sec', begin=BEGIN + 1, end=BEGIN + 5, attribs={'mb': 5},
+                       loops=10.0, description='d', cmdline='c')
+        yield ptResult('Write', 'latency', 7, 'ms', less_better=True, begin=BEGIN, end=BEGIN + 3)
+
+    def measure2(self, size):
+        return [ptResult('Write', 'rate 2', 1, 'rows/sec')]
+
+
+class Read:
+    errors = 0
+
+    def grows(self, options):
+        return 0
+
+    def steps(self, options, size):
+        yield ptStep('read', self.measure, [('Read', 'read')])
+
+    def measure(self):
+        yield ptResult('Read', 'read', 1, 'ms', errors=self.errors)
+
+
+class GrowthTest(unittest.TestCase):
+    def setUp(self):
+        self.log = []
+        for patch in (mock.patch.object(growth, 'ptRunMetrics'), mock.patch.object(growth.time, 'sleep')):
+            started = patch.start()
+            self.addCleanup(patch.stop)
+            if patch.attribute == 'ptRunMetrics':
+                self.metrics = started.return_value
+        # basicConfig() must not print the messages of the suites here
+        patch = mock.patch.object(logging, 'basicConfig')
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def suite(self, *args, **kwargs):
+        kwargs = dict({'unit': 'rows', 'batch': 10, 'target': 30, 'heartbeat': False}, **kwargs)
+        suite = ptGrowthSuite('my suite', **kwargs)
+        with mock.patch.object(suite.suite, 'validateProjectName'):
+            suite.parse(list(args))
+        suite.suite.upload = mock.Mock(side_effect=lambda must_succeed=True: self.log.append('upload'))
+        return suite
+
+    def error(self, *args, **kwargs):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            self.suite(*args, **kwargs)
+        return stderr.getvalue()
+
+    # The command line
+
+    def test_options(self):
+        options = self.suite('--target', '50', workers=[8, 1], quick={'batch': 9, 'target': 20}).options
+        self.assertEqual((options.batch, options.target, options.workers), (10, 50, [1, 8]))
+        options = self.suite('--quick', '--target', '50', workers=[8, 1], quick={'batch': 9, 'target': 20}).options
+        self.assertEqual((options.batch, options.target), (9, 50))
+        self.assertFalse(hasattr(self.suite().options, 'workers'))
+
+    def test_wrong_options(self):
+        self.assertIn('unknown arguments', self.error('something'))
+        self.assertIn('--batch', self.error('--batch', '0'))
+        self.assertIn('at least one item for each worker', self.error('--batch', '8', workers=[1, 8]))
+        self.assertIn('must be numbers', self.error('--workers', '1,a', workers=[1]))
+        self.assertIn('no such option', self.error('--workers', '1'))
+
+    # The rounds
+
+    def test_run(self):
+        suite = self.suite()
+        after = mock.Mock(side_effect=lambda: self.log.append('after'))
+        self.assertEqual(suite.run([Write(self.log), Read()], after_round=after), 0)
+        one = ['prepare', 'write %d', 'upload', 'after']
+        self.assertEqual(self.log, ['upload'] + [line.replace('%d', str(size)) for size in (0, 10, 20) for line in one])
+        # The size of the data before the test, so the reads have the rows of their round
+        self.assertEqual([test.category for test in suite.suite.tests if test.tag == 'read'],
+                         ['10 rows', '20 rows', '30 rows'])
+        self.assertEqual([test.category for test in suite.suite.tests if test.tag == 'rate'],
+                         ['0 rows', '10 rows', '20 rows'])
+        self.assertEqual(suite.suite._progress[:2], (12, 12))
+        self.assertEqual([(call[0]) for call in self.metrics.method_calls if call[0] in ('start', 'stop')],
+                         ['start', 'stop'])
+        self.assertEqual(self.metrics.sendUsage.call_count, 3)
+
+    def test_plan(self):
+        suite = self.suite()
+        with mock.patch.object(suite.suite, 'planTests') as plan:
+            suite.run([Write(self.log), Read()])
+        self.assertEqual(plan.call_args_list, [
+            mock.call('rate', ['0 rows', '10 rows', '20 rows'], group='Write'),
+            mock.call('latency', ['0 rows', '10 rows', '20 rows'], group='Write'),
+            mock.call('rate 2', ['0 rows', '10 rows', '20 rows'], group='Write'),
+            mock.call('read', ['10 rows', '20 rows', '30 rows'], group='Read')])
+
+    def test_endless(self):
+        with self.assertRaisesRegex(ValueError, 'never end'):
+            self.suite().run([Read()])
+        self.metrics.stop.assert_called_once_with()
+
+    def test_result(self):
+        suite = self.suite('--target', '10')
+        suite.run([Write(self.log)])
+        rate, latency, rate2 = suite.suite.tests
+        self.assertEqual((rate.tag, rate.group, rate.metrics, rate.less_better), ('rate', 'Write', 'rows/sec', False))
+        self.assertEqual((rate.loops, rate.attribs, rate.description, rate.cmdline, rate.duration_sec),
+                         (10, {'mb': '5'}, 'd', 'c', 4))
+        self.assertTrue(latency.less_better)
+        # All results of a step have its time: from the first begin to the last end
+        for test in (rate, latency):
+            self.assertEqual((test.begin.timestamp(), test.end.timestamp()), (BEGIN, BEGIN + 5))
+            self.assertIsNotNone(test.begin.tzinfo)
+        # Without a time, it is the time of run()
+        self.assertLess(abs(datetime.datetime.now().timestamp() - rate2.begin.timestamp()), 60)
+        name, size, begin, end = self.metrics.addStep.call_args_list[0][0]
+        self.assertEqual((name, size, begin.timestamp(), end.timestamp()), ('write 1', 0, BEGIN, BEGIN + 5))
+        self.metrics.addTest.assert_any_call(rate, 'write 1', 0, score=12.345678)  # not rounded
+
+    def test_datetime(self):
+        moment = datetime.datetime.fromtimestamp(BEGIN, datetime.timezone.utc)
+        self.assertEqual(ptGrowthSuite._datetime(moment), ptGrowthSuite._datetime(BEGIN))
+
+    def test_errors_of_a_test(self):
+        read = Read()
+        read.errors = 3
+        self.assertEqual(self.suite('--target', '10').run([Write(self.log), read]), 1)
+
+    def test_other_charts(self):
+        class Wrong(Write):
+            def steps(self, options, size):
+                yield ptStep('s', lambda: [], [('g', 't')])
+                yield ptStep('s2', lambda: [ptResult('g', 'other', 1, 'ms')], [('g', 't2')])
+
+        suite = self.suite('--target', '10')
+        with self.assertLogs(level='WARNING') as logs:
+            suite.run([Wrong(self.log)])
+        self.assertEqual(len(logs.output), 2)
+        self.assertEqual([test.tag for test in suite.suite.tests], ['other'])
+
+    def test_exception(self):
+        """The results until now are uploaded, and the caller gets the exception"""
+        read = Read()
+        read.measure = mock.Mock(side_effect=RuntimeError('broken'))
+        suite = self.suite()
+        with self.assertRaisesRegex(RuntimeError, 'broken'):
+            suite.run([Write(self.log), read])
+        self.assertEqual(self.log, ['upload', 'prepare', 'write 0', 'upload'])
+        self.assertIsNone(suite._current)
+        self.metrics.stop.assert_called_once_with()
+
+    def test_server_is_down(self):
+        suite = self.suite()
+        suite.suite.upload = mock.Mock(side_effect=[None, False, False, False, None])
+        self.assertEqual(suite.run([Write(self.log)]), 0)
+        self.assertEqual([call[1]['must_succeed'] for call in suite.suite.upload.call_args_list],
+                         [True, False, False, False, True])
+        suite.suite.upload = mock.Mock(side_effect=[None, False, False, False, ptRuntimeException('down')])
+        with self.assertRaises(ptRuntimeException):
+            suite.run([Write(self.log)])
+
+    def test_after_round_fails(self):
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(self.suite().run([Write(self.log)], after_round=mock.Mock(side_effect=OSError('x'))), 0)
+
+    def test_time_limit(self):
+        suite = self.suite('--time-limit', '1')
+        clock = iter(range(0, 100000, 25))  # every look at the clock takes 25 seconds
+        with mock.patch.object(growth.time, 'monotonic', lambda: next(clock)):
+            suite.run([Write(self.log)])
+        self.assertEqual(self.log.count('prepare'), 1)
+
+    def test_current_test(self):
+        suite = self.suite('--target', '10')
+        calls = []
+        suite.suite.setCurrentTest = lambda **kwargs: calls.append(kwargs)
+        write = Write(self.log)
+        write.measure2 = lambda size: suite.reportCommand('k6 run') or [ptResult('Write', 'rate 2', 1, 'rows/sec')]
+        suite.run([write])
+        step = {'tag': 'write 2', 'group': 'Write', 'category': '0 rows', 'description': ''}
+        self.assertEqual(calls[1:], [{'tag': None}, step, dict(step, cmdline='k6 run'), {'tag': None}])
+        suite.reportCommand('after the step')
+        self.assertEqual(len(calls), 5)
+
+    # The description of the job
+
+    def test_describe(self):
+        for docker, machine, node in ((False, 'vm', 'host'), (True, 'vm', 'vm'), (True, None, 'host')):
+            suite = self.suite(workers=[1, 2])
+            suite.suite.registerHost, suite.suite.addNode = mock.Mock(), mock.Mock()
+            host = ptHost('host')
+            with mock.patch.object(growth.ptHost, 'local', return_value=host) as local, \
+                    mock.patch.object(growth.ptVM, 'localDocker', return_value=machine):
+                suite.describe('product', 'v1', params={'storage': 'x'}, docker=docker)
+            local.assert_called_once_with(params='batch=10, workers=[1, 2], storage=x')
+            suite.suite.registerHost.assert_called_once_with(host)
+            suite.suite.addNode.assert_called_once_with(host if node == 'host' else 'vm')
+            self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v1'))
+
+    def test_describe_command_line(self):
+        suite = self.suite('--pt-product-version', 'v2')
+        suite.suite.registerHost = mock.Mock()
+        suite.describe('product', 'v1')
+        self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v2'))
+
+    # Functions
+
+    def test_split(self):
+        self.assertEqual(splitBatch(1000, [1, 8, 64]), {1: 14, 8: 110, 64: 876})
+        self.assertEqual(splitBatch(1000, [1, 8, 64], equal=True), {1: 334, 8: 333, 64: 333})
+        for batch in range(73, 300):
+            self.assertEqual(sum(splitBatch(batch, [1, 8, 64]).values()), batch)
+            self.assertGreater(min(splitBatch(batch, [1, 8, 64]).values()), 0)
+
+    def test_git_version(self):
+        def git(*args):
+            settings = ('-c', 'user.name=n', '-c', 'user.email=e@example.com', '-c', 'commit.gpgsign=false')
+            subprocess.run(('git',) + settings + args, cwd=folder, check=True, stdout=subprocess.DEVNULL)
+
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertLogs(level='WARNING'):
+                self.assertIsNone(gitVersion(folder))
+            git('init', '-q')
+            path = os.path.join(folder, 'file')
+            open(path, 'w').close()
+            git('add', '.')
+            git('commit', '-qm', 'first')
+            self.assertRegex(gitVersion(folder), r'^[0-9a-f]{7,}$')
+            with open(path, 'w') as file:
+                file.write('changed')
+            self.assertRegex(gitVersion(folder), r'^[0-9a-f]{7,}\+changes$')
+
+
+if __name__ == '__main__':
+    unittest.main()

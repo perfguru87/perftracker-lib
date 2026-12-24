@@ -12,6 +12,7 @@ libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/heartbeat.py", 0),
         ("perftrackerlib/live_results.py", 0),
         ("perftrackerlib/load/k6.py", 0),
+        ("perftrackerlib/growth.py", 0),
         ("perftrackerlib/metrics/victoria.py", 0),
         ("perftrackerlib/metrics/host.py", 0),
         ("perftrackerlib/metrics/usage.py", 0),
@@ -29,7 +30,8 @@ libs = [("perftrackerlib/client.py", 73),
         ]
 
 
-tests = [("./tools/pt-artifact-ctl.py list"),
+tests = [("./examples/pt_suite_example_growth.py --quick --pause 0 --pt-project Test"),
+         ("./tools/pt-artifact-ctl.py list"),
          ("./tools/pt-artifact-ctl.py upload ./test.py 11111111-4444-11e8-85cb-8c85907924ab -iz"),
          ("./tools/pt-artifact-ctl.py info 11111111-4444-11e8-85cb-8c85907924ab"),
          ("./tools/pt-artifact-ctl.py update 11111111-4444-11e8-85cb-8c85907924ab --description=desc -t 0"),
@@ -86,7 +88,7 @@ def test_all():
     for lib, _ in libs:
         test_one("pycodestyle %s \"%s\"" % (csopts, os.path.join(root, lib)))
 
-    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics" % sys.executable)
+    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:
