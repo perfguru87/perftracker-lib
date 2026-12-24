@@ -15,6 +15,7 @@ from unittest import mock
 
 from perftrackerlib import growth
 from perftrackerlib.client import ptHost, ptRuntimeException
+from perftrackerlib.containers import ptProfiles
 from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptResult, ptStep, splitBatch
 
 BEGIN = 1767323045.5  # 2026-01-02 03:04:05.5 UTC
@@ -161,6 +162,14 @@ class GrowthTest(unittest.TestCase):
         read.errors = 3
         self.assertEqual(self.suite('--target', '10').run([Write(self.log), read]), 1)
 
+    def test_problems(self):
+        suite = self.suite('--target', '10')
+        problems = mock.Mock(side_effect=[['db was out of memory', 'web does not run any more'], []])
+        with self.assertLogs(level='ERROR') as logs:
+            self.assertEqual(suite.run([Write(self.log)], problems=problems), 1)
+        self.assertIn("step 'write 1': db was out of memory, web does not", logs.output[0])
+        self.assertEqual([test.errors for test in suite.suite.tests], [2, 2, 0])
+
     def test_other_charts(self):
         class Wrong(Write):
             def steps(self, options, size):
@@ -222,15 +231,30 @@ class GrowthTest(unittest.TestCase):
     def test_describe(self):
         for docker, machine, node in ((False, 'vm', 'host'), (True, 'vm', 'vm'), (True, None, 'host')):
             suite = self.suite(workers=[1, 2])
-            suite.suite.registerHost, suite.suite.addNode = mock.Mock(), mock.Mock()
+            suite.suite.registerHost, suite.suite.addNode = mock.Mock(), mock.Mock(side_effect=lambda node: node)
             host = ptHost('host')
             with mock.patch.object(growth.ptHost, 'local', return_value=host) as local, \
                     mock.patch.object(growth.ptVM, 'localDocker', return_value=machine):
-                suite.describe('product', 'v1', params={'storage': 'x'}, docker=docker)
-            local.assert_called_once_with(params='batch=10, workers=[1, 2], storage=x')
+                added = suite.describe('product', 'v1', params={'storage': 'x'}, docker=docker)
+            self.assertEqual(added, host if node == 'host' else 'vm')
+            local.assert_called_once_with(params='storage=x, batch=10, workers=[1, 2]')
             suite.suite.registerHost.assert_called_once_with(host)
             suite.suite.addNode.assert_called_once_with(host if node == 'host' else 'vm')
             self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v1'))
+
+    def test_profiles(self):
+        profiles = ptProfiles({'profiles': {'small': {'db': {'cpus': 1}}, 'large': {'db': {'cpus': 4}}}})
+        self.assertEqual(self.suite(profiles=profiles).profile.name, 'small')
+        self.assertIsNone(self.suite().profile)
+        self.assertIn('invalid choice', self.error('--profile', 'medium', profiles=profiles))
+        suite = self.suite('--profile', 'large', profiles=profiles, container_names='perf_%s')
+        suite.suite.registerHost = mock.Mock()
+        node = suite.describe('product', params={'storage': 'x'})
+        self.assertEqual(suite.suite.job_title, 'my suite, large profile')
+        self.assertTrue(node.params.startswith('profile=large, db=4 CPU, unlim GB RAM'), node.params)
+        self.assertTrue(node.params.endswith('storage=x, batch=10'), node.params)
+        self.assertEqual([(child.name, child.cpus) for child in node.children], [('perf_db', 4)])
+        self.assertIn('Profiles (--profile):', suite.parser.format_help())
 
     def test_describe_command_line(self):
         suite = self.suite('--pt-product-version', 'v2')

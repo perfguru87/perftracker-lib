@@ -124,7 +124,7 @@ class ptGrowthSuite:
     """
 
     def __init__(self, name, unit, batch, target, workers=None, quick=None, metrics_url='', grafana_url='',
-                 disk_path=None, **kwargs):
+                 disk_path=None, profiles=None, container_names='%s', **kwargs):
         """
         unit        - what the data consists of, in plural: 'rows'
         batch       - how many of them one test adds in a round
@@ -134,17 +134,24 @@ class ptGrowthSuite:
         metrics_url - VictoriaMetrics, see ptRunMetrics. By default there are no metrics
         grafana_url - for the links to the dashboards
         disk_path   - any path on the disk whose used space to measure
+        profiles    - ptProfiles, the limits of the tested containers. Adds the option --profile, then self.profile has
+                      the selected one. The suite itself has to start the containers with these limits
+        container_names - how the containers of the profile are called, see ptProfile.addNodes()
         kwargs      - for ptSuite: pt_server_url, project_name, etc
         """
         self.unit = unit
         self.options = None
         self.run_id = None
         self.failed = 0
+        self.profile = None
+        self._profiles = profiles
+        self._container_names = container_names
         self._quick = quick or {}
         self._disk_path = disk_path
         self._dashboards = {}
         self._metrics = None
         self._after_round = None
+        self._problems = None
         self._current = None
         self._upload_failed = False
         self._done = self._total = 0
@@ -165,6 +172,10 @@ class ptGrowthSuite:
         add('--metrics-url', default=metrics_url,
             help="VictoriaMetrics of PerfTracker, empty to collect no metrics, default '%default'")
         add('--grafana-url', default=grafana_url, help="for the links in the job, default '%default'")
+        if profiles:
+            add('--profile', default=profiles.default, choices=list(profiles),
+                help="limits of the CPU, memory and disk of the containers, default %default. They are listed below")
+            self.parser.format_epilog = lambda formatter: profiles.help()  # optparse would join the lines of epilog
         self.suite.addOptions(self.parser)
 
     def parse(self, args=None):
@@ -189,6 +200,8 @@ class ptGrowthSuite:
                             format='%(asctime)s %(levelname).3s %(message)s', datefmt='%H:%M:%S')
         logging.getLogger('urllib3').setLevel(logging.WARNING)
         self.options = options
+        if self._profiles:
+            self.profile = self._profiles[options.profile]
         self.suite.handleOptions(options)
         self.run_id = str(self.suite.uuid)[:8]
         return options
@@ -199,33 +212,51 @@ class ptGrowthSuite:
         page 'Hosts' of PerfTracker.
 
         version    - for example gitVersion(folder)
-        params     - more settings: {'storage': 'PostgreSQL 18'}
+        params     - more settings: {'storage': 'PostgreSQL 18'}. They are the first ones, because a comparison names
+                     its jobs after the first parameter that differs
         dashboards - more dashboards of Grafana for the links of the job: {'Grafana: my product': 'its uid'}
         docker     - True if the tested product runs in Docker on this computer. If Docker has a virtual machine, then
                      the job shows this machine, because the tests can use only its CPUs and memory
+
+        With profiles, the job also gets the containers with their limits, and the name of the profile in its title.
+        Returns the node of the job, for example to add other nodes to it
         """
         # The command line is stronger, see --pt-product-name and --pt-product-version
         self.suite.product_name = self.suite.product_name or product
         self.suite.product_ver = self.suite.product_ver or version
-        settings = {'batch': self.options.batch}
+        settings = {}
+        if self.profile:
+            # A comparison shows only the titles of its jobs, and the profile changes every result
+            title = '%s profile' % self.profile
+            if title not in self.suite.job_title:
+                self.suite.job_title += ', ' + title
+            settings['profile'] = self.profile
+            settings.update(self.profile.containers)
+        settings.update(params or {})
+        settings['batch'] = self.options.batch
         if hasattr(self.options, 'workers'):
             settings['workers'] = self.options.workers
-        settings.update(params or {})
         text = ', '.join('%s=%s' % item for item in settings.items())
         computer = ptHost.local(params=text)
         self.suite.registerHost(computer)
         # PerfTracker shows the topology next to the number of CPUs, and the model of the CPU says more there
         machine = ptVM.localDocker(computer, params=text, cpus_topology=computer.cpu_info) if docker else None
-        self.suite.addNode(machine or computer)
+        node = self.suite.addNode(machine or computer)
+        if self.profile:
+            self.profile.addNodes(node, self._container_names)
         self._dashboards = dashboards or {}
+        return node
 
-    def run(self, tests, after_round=None):
+    def run(self, tests, after_round=None, problems=None):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
 
         after_round - is called after every round, for example to attach the log of the server while the job is running
+        problems    - is called after every step, and returns a list of what went wrong outside of the test, for example
+                      ptContainersWatch(...).problems. Each problem is an error of all results of the step
         """
         self._after_round = after_round
+        self._problems = problems
         self._metrics = ptRunMetrics(self.suite, self.options.metrics_url, self.options.grafana_url,
                                      disk_path=self._disk_path)
         self._metrics.start(self._dashboards)
@@ -346,7 +377,11 @@ class ptGrowthSuite:
         # Not the time around run(), if the results know better: it also starts the load tool, waits for background work
         begin, end = min(result.begin for result in results), max(result.end for result in results)
         self._metrics.addStep(step.name, size, begin, end)
+        problems = self._problems() if self._problems else []
+        if problems:
+            logging.error("step '%s': %s" % (step.name, ', '.join(problems)))
         for result in results:
+            result.errors += len(problems)
             self._addResult(step, result, size, begin, end)
 
     @staticmethod

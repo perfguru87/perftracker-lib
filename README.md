@@ -227,6 +227,36 @@ sys.exit(suite.run([Insert(), Search()]))
 
 See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
 
+### Give the containers the same limits in every run
+
+`ptProfiles` is a list of profiles, each one has the limits of the CPU, memory and disk for any set of containers. With it,
+`ptGrowthSuite` has the option `--profile`, and the job shows the profile and the limits:
+
+```
+profiles = ptProfiles({
+    "common": {"client": {"cpus": 4, "memory_gb": 2}},           # in every profile
+    "external": {"perftracker_backend": {"cpus": 1, "memory_gb": 2}},  # on the same Docker, but not started by the suite
+    "profiles": {
+        "small": {"about": "2 vCPU and 8 GB",
+                  "server": {"cpus": 2, "memory_gb": 8},
+                  "database": {"cpus": 2, "memory_gb": 8, "disk_iops": 3600, "disk_mbps": 80}},
+        "medium": {...},
+    },
+}, overrides, default="small")  # overrides have the same format, and only the values that differ
+
+suite = ptGrowthSuite(..., profiles=profiles)
+options = suite.parse()
+docker = ptDocker()
+docker.check(suite.profile)     # stops if a container does not fit, warns if all of them together do not
+with open("limits.json", "w") as file:
+    json.dump(suite.profile.composeFile(docker.dataDisk("postgres:18")), file)
+...                             # docker compose -f compose.yaml -f limits.json up
+suite.run(tests, problems=ptContainersWatch(["server", "database"]).problems)  # finds containers without memory
+```
+
+`docker.resize(suite.profile)` gives the virtual machine of colima the size that all containers need together. It restarts
+Docker with all its containers. See `perftrackerlib/containers.py`.
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case
