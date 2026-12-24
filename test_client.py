@@ -218,7 +218,8 @@ class ClientTest(unittest.TestCase):
         self.assertEqual((vm.name, vm.ram_mb), ('My VM', 1024))
         # Inside of the host it does not repeat the host
         vm = self.local_docker(info, nested=True)
-        self.assertEqual((vm.name, vm.cpus, vm.ram_mb, vm.cpu_info, hasattr(vm, 'hw_uuid')), ('colima', 8, 16384, None, False))
+        self.assertEqual((vm.name, vm.cpus, vm.ram_mb, vm.cpu_info, hasattr(vm, 'hw_uuid')),
+                         ('colima', 8, 16384, None, False))
 
     def test_docker_without_a_vm(self):
         for info in ({'Name': platform.node(), 'NCPU': 8}, {'Name': '', 'ServerErrors': ['no daemon']}, b''):
