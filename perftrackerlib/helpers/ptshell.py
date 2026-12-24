@@ -82,6 +82,7 @@ class Hw:
         self._os_info = os_info
 
         self._uuid = ''
+        self._machine_id = ''
         self._serial = ''
         self._vendor = ''
         self._model = ''
@@ -104,6 +105,7 @@ class Hw:
             f = self._shell.execute_fetch_one
 
             self._uuid = f("cat /sys/class/dmi/id/product_uuid")
+            self._machine_id = f("cat /etc/machine-id")  # unlike product_uuid, it needs no root
             self._serial = f("cat /sys/class/dmi/id/product_serial")
             self._vendor = f("cat /sys/class/dmi/id/sys_vendor")
             self._model = f("cat /sys/class/dmi/id/product_name")
@@ -127,7 +129,7 @@ class Hw:
             for line in out.split("\n"):
                 if "Model Identifier" in line:
                     self._model = line.split(":")[1].strip()
-                elif "Processor Name" in line:
+                elif "Processor Name" in line or "Chip:" in line:  # Intel, Apple Silicon
                     self._cpu_model = line.split(":")[1].strip()
                 elif "Number of Processors" in line:
                     self._cpu_sockets = int(line.split(":")[1].strip())
@@ -140,7 +142,7 @@ class Hw:
                 elif "Serial Number" in line:
                     self._serial = line.split(":")[1].strip()
                 elif "Hardware UUID" in line:
-                    self._uuid = line.split(":")[1].strip()
+                    self._uuid = self._machine_id = line.split(":")[1].strip()
 
             self._cpu_count = self._shell.execute_fetch_one("sysctl -n hw.ncpu", type=int)
 
@@ -148,8 +150,7 @@ class Hw:
             self._cpu_threads = self._cpu_count / cores
 
         else:
-            logging.warning("the %s.%s function is not implemented for OS: %s" %
-                            (self.__class__.__name__, f.__name__, self.os_info.family))
+            logging.warning("the hardware info is not implemented for OS: %s" % self.os_info.family)
 
         self._inited = True
 
@@ -158,6 +159,11 @@ class Hw:
     @cached_property
     def uuid(self):
         return self._init()._uuid
+
+    @cached_property
+    def machine_id(self):
+        """Is always the same on this machine, and different on another one"""
+        return self._init()._machine_id
 
     @cached_property
     def serial(self):
@@ -178,6 +184,12 @@ class Hw:
     @cached_property
     def cpu_freq_ghz(self):
         return self._init()._cpu_freq_ghz
+
+    @cached_property
+    def cpu_info(self):
+        """The model and the frequency, which is unknown on ARM"""
+        model, freq = self.cpu_model or '', self.cpu_freq_ghz
+        return ("%s @ %.1fGHz" % (model, freq) if freq else model).strip()
 
     @cached_property
     def cpu_count(self):
