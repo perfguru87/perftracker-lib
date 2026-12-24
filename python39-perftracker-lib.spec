@@ -40,6 +40,8 @@ echo -e "\n====== The perftracker-lib uninstallation done =========\n"
 
 %changelog
 * Thu Dec 24 2026 <perfguru87@gmail.com>
+- update to 0.6.0
+* Thu Dec 24 2026 <perfguru87@gmail.com>
 - update to 0.5.0
 * Thu Dec 24 2026 <perfguru87@gmail.com>
 - update to 0.4.0
