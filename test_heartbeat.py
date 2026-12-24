@@ -214,6 +214,40 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(last['planned_tests'], [{'tag': 't', 'group': 'g', 'categories': ['1', '2']},
                                                  {'tag': 't', 'group': '', 'categories': ['1 thread', '2 threads']}])
 
+    def test_current_test(self):
+        self.run_suite("""
+            heartbeat.INTERVAL_SEC = 60
+            suite.start()
+            suite.setCurrentTest('t', group='g', category=1)
+            time.sleep(1.5)
+            suite.setCurrentTest('t', group='g', category=1, cmdline='run')
+            time.sleep(1.5)
+            suite.setCurrentTest(None)
+            time.sleep(1.5)
+        """)
+        # Each change is reported at once, not after the interval
+        first, started, named, finished = [data['current_test'] for data in self.reports()][:4]
+        self.assertEqual((first, finished), (None, None), self.output)
+        self.assertEqual((started['tag'], started['group'], started['category'], started['cmdline']),
+                         ('t', 'g', '1', ''))
+        self.assertEqual((named['cmdline'], named['begin']), ('run', started['begin']))
+
+    def test_executed_test(self):
+        self.run_suite("""
+            heartbeat.INTERVAL_SEC = 60
+            suite.start()
+            test = ptTest('t', group='g', category=1, cmdline='sleep 1.5')
+            test.execute()
+            time.sleep(1.5)
+            test.execute()
+            time.sleep(1.5)
+        """)
+        first, running, finished, again = [data['current_test'] for data in self.reports()][:4]
+        self.assertEqual((first, finished), (None, None), self.output)
+        self.assertEqual((running['tag'], running['group'], running['category'], running['cmdline']),
+                         ('t', 'g', '1', 'sleep 1.5'))
+        self.assertEqual(again, running)  # the time counts from the first iteration
+
     def test_old_server(self):
         self.server.heartbeat_code = 404
         self.assertEqual(self.run_suite("suite.start(); time.sleep(0.5); suite.upload()"), 0)

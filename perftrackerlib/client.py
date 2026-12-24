@@ -357,6 +357,7 @@ class ptTest:
 
         self._auto_end = end
         self._auto_begin = begin
+        self._run_begin = None  # of the first execute()
 
         if validate:
             self.validate()
@@ -390,7 +391,8 @@ class ptTest:
 
     def execute(self, cmdline=None, shell=None, exc_on_err=False, log_file=None):
         """
-        Simple test executor:
+        Simple test executor. While it works, the page of the job shows this test as the running one.
+
         shell - Shell instance where to execute the test, keep None for local launch: '192.168.0.100'
         path - path to search tests (list): ['/tmp/tests', '/opt/tests/bin/']
         """
@@ -408,7 +410,17 @@ class ptTest:
         if self._auto_begin is None:
             self.begin = datetime.datetime.now()
 
-        status, out, err = shell.execute(cmdline, raise_exc=exc_on_err)
+        # The time of a test with several iterations counts from the first one
+        if self._run_begin is None:
+            self._run_begin = datetime.datetime.now().astimezone().isoformat()
+        running = None
+        if self.tag:
+            # self.cmdline goes to the server with the results anyway, the argument can have secrets
+            running = {'tag': str(self.tag), 'group': self.group or '',
+                       'category': str(self.category) if self.category is not None else '',
+                       'description': self.description or '', 'cmdline': self.cmdline or '', 'begin': self._run_begin}
+        with pt_heartbeat.executing(running):
+            status, out, err = shell.execute(cmdline, raise_exc=exc_on_err)
         if log_file:
             logging.debug("Storing the output to: %s" % log_file)
             lf = open(log_file, "a")
@@ -605,6 +617,7 @@ class ptSuite:
         self._heartbeat_enabled = heartbeat
         self._live_results = live_results
         self._heartbeat = None
+        self._current_test = None
         self._uploaded = False
         self._progress = None  # (done, total, eta_sec) from setProgress()
         self._pace_begin = None  # (time, done) when the work has started
@@ -663,6 +676,26 @@ class ptSuite:
         group = group or ''
         self.planned_tests = [p for p in self.planned_tests if (p['tag'], p['group']) != (tag, group)]
         self.planned_tests.append({'tag': tag, 'group': group, 'categories': [str(c) for c in categories]})
+
+    def setCurrentTest(self, tag, group=None, category=None, description=None, cmdline=None):
+        """
+        Tells the server which test runs now, so that the page of the job shows it. ptTest.execute() does it on its own,
+        so call this method only if your suite runs its tests in another way: before the test starts, and
+        setCurrentTest(None) when nothing runs. The arguments are the same as in ptTest.
+
+        Another call with the same tag, group and category, e.g. when the command line gets known, does not restart the
+        time of the test.
+        """
+        current = None
+        if tag is not None:
+            current = {'tag': str(tag), 'group': group or '', 'category': str(category) if category is not None else '',
+                       'description': description or '', 'cmdline': cmdline or ''}
+            previous = self._current_test
+            same = previous and all(previous[key] == current[key] for key in ('tag', 'group', 'category'))
+            current['begin'] = previous['begin'] if same else datetime.datetime.now().astimezone().isoformat()
+        self._current_test = current
+        if self._heartbeat:
+            self._heartbeat.wakeStatus()
 
     def complete(self):
         """The job has done its work. Not needed if the process exits after that"""
@@ -732,6 +765,7 @@ class ptSuite:
             'progress_done': done,
             'progress_total': total,
             'eta': eta_sec,
+            'current_test': self._current_test or pt_heartbeat.executingTest(),
         }
 
     def addNode(self, node):
