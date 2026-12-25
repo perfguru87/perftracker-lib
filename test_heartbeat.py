@@ -439,7 +439,8 @@ class HeartbeatTest(unittest.TestCase):
         self.check_end('ABORTED', 'ValueError')
 
     def test_output_after_the_end_of_the_job_is_not_caught(self):
-        code = self.run_suite("suite.start(); suite.upload(); suite.complete(); print('later', flush=True); os.system('echo child later')")
+        code = self.run_suite("suite.start(); suite.upload(); suite.complete(); "
+                              "print('later', flush=True); os.system('echo child later')")
         self.assertEqual(code, 0, self.output)
         self.assertNotIn('later', self.printed())
         self.assertIn('later\nchild later\n', self.output.replace('\r', ''))
@@ -458,7 +459,8 @@ class HeartbeatTest(unittest.TestCase):
 
     def test_output_is_sent_again_after_an_error(self):
         self.server.output_code = 500
-        process = self.start("suite.start(); print('first', flush=True); time.sleep(2); print('second'); suite.upload()")
+        process = self.start("suite.start(); print('first', flush=True); "
+                             "time.sleep(2); print('second'); suite.upload()")
         time.sleep(1)
         self.server.output_code = 200
         self.output = process.communicate(timeout=30)[0]
@@ -466,14 +468,16 @@ class HeartbeatTest(unittest.TestCase):
 
     def test_server_without_output(self):
         self.server.output_code, self.server.output_answer = 404, 'Not found'
-        code = self.run_suite("suite.start(); print('first', flush=True); time.sleep(1); print('second'); suite.upload()")
+        code = self.run_suite("suite.start(); print('first', flush=True); "
+                              "time.sleep(1); print('second'); suite.upload()")
         self.assertEqual(code, 0, self.output)
         self.assertIn('first\nsecond\n', self.output)
         self.check_end('COMPLETED')
 
     def test_full_output(self):
         self.server.output_answer = {'full': True}
-        code = self.run_suite("suite.start(); print('first', flush=True); time.sleep(1); print('second'); suite.upload()")
+        code = self.run_suite("suite.start(); print('first', flush=True); "
+                              "time.sleep(1); print('second'); suite.upload()")
         self.assertEqual(code, 0, self.output)
         self.assertEqual(self.printed(), 'first\n')
         self.assertIn('first\nsecond\n', self.output)

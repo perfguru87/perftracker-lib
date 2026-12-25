@@ -730,7 +730,8 @@ class ptSuite:
                  product_name=None, product_ver=None, regression_name=None,
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
-                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True, live_output=True):
+                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True,
+                 live_output=True):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
         suite_name - suite name to filter/search: 'disk tests'
