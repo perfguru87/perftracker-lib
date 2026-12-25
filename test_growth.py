@@ -16,7 +16,7 @@ from unittest import mock
 from perftrackerlib import growth
 from perftrackerlib.client import ptHost, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
-from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptResult, ptStep, splitBatch
+from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptStep, splitBatch
 
 BEGIN = 1767323045.5  # 2026-01-02 03:04:05.5 UTC
 
@@ -169,6 +169,42 @@ class GrowthTest(unittest.TestCase):
             self.assertEqual(suite.run([Write(self.log)], problems=problems), 1)
         self.assertIn("step 'write 1': db was out of memory, web does not", logs.output[0])
         self.assertEqual([test.errors for test in suite.suite.tests], [2, 2, 0])
+
+    def test_logs(self):
+        suite = self.suite('--target', '20')
+        attached, asked = [], []
+        suite.suite.attachTestLog = lambda tests, path, kind, description, filename: attached.append(
+            ([test.tag for test in tests], tests[0].category, path, kind, description, filename)) or True
+
+        class Client(Read):
+            def measure(self):
+                suite.addLog('/k6/read.log')
+                return super().measure()
+
+        def logs(begin, end):
+            asked.append((begin, end))
+            return [ptLog('/server.log', description='Server'), ptLog('/db.log', filename='database.log')]
+
+        suite.run([Write(self.log), Client()], logs=logs)
+        self.assertEqual(len(asked), 6)
+        self.assertEqual(asked[0], (suite._datetime(BEGIN), suite._datetime(BEGIN + 5)))
+        self.assertEqual(attached[:2], [(['rate', 'latency'], '0 rows', '/server.log', 'server', 'Server', None),
+                                        (['rate', 'latency'], '0 rows', '/db.log', 'server', '', 'database.log')])
+        self.assertEqual([log for log in attached if log[2] == '/k6/read.log'],
+                         [(['read'], '%d rows' % size, '/k6/read.log', 'client', '', None) for size in (10, 20)])
+        self.assertEqual(len(attached), 14)
+
+    def test_logs_do_not_break_a_run(self):
+        suite = self.suite('--target', '20')
+        with self.assertLogs(level='WARNING') as warnings:
+            self.assertEqual(suite.run([Write(self.log), Read()], logs=mock.Mock(side_effect=OSError('no docker'))), 0)
+        self.assertEqual(len(warnings.output), 6)
+        self.assertIn("step 'write 1': the logs are not attached: no docker", warnings.output[0])
+        # Without a server, or if it stores no files, the suite asks for the logs only once
+        suite, logs = self.suite('--target', '20'), mock.Mock(return_value=[ptLog('/server.log')])
+        suite.suite.attachTestLog = mock.Mock(return_value=None)
+        suite.run([Write(self.log), Read()], logs=logs)
+        self.assertEqual((logs.call_count, suite.suite.attachTestLog.call_count), (1, 1))
 
     def test_order_of_charts(self):
         """All charts of a group are together, also if a step gives results of several groups"""

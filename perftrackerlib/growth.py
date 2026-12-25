@@ -110,6 +110,23 @@ class ptStep:
     description: str = ""
 
 
+@dataclass
+class ptLog:
+    """
+    What the tested server or the load tool wrote during one step. PerfTracker shows it in the sidebar of each result
+    of the step, in "Server logs" or "Client logs", and stores it for 90 days.
+
+    path - the file. The suite uploads it right after the step, so the next step can write to the same path
+    kind - 'server' or 'client'
+    filename - its name in PerfTracker, by default the same as in the path
+    """
+
+    path: str
+    kind: str = 'server'
+    description: str = ""
+    filename: str = None
+
+
 # More rounds than any run has. The number of a test in the job is the number of its chart and of its point
 MAX_ROUNDS = 100000
 
@@ -156,6 +173,9 @@ class ptGrowthSuite:
         self._metrics = None
         self._after_round = None
         self._problems = None
+        self._logs = None
+        self._step_logs = []  # ptLog of the current step, see addLog()
+        self._logs_off = False
         self._ranks = {}  # {chart: its place in the job}
         self._points = {}  # {place: number of results}
         self._current = None
@@ -259,16 +279,20 @@ class ptGrowthSuite:
         self._dashboards = dashboards or {}
         return node
 
-    def run(self, tests, after_round=None, problems=None):
+    def run(self, tests, after_round=None, problems=None, logs=None):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
 
         after_round - is called after every round, for example to attach the log of the server while the job is running
         problems    - is called after every step, and returns a list of what went wrong outside of the test, for example
                       ptContainersWatch(...).problems. Each problem is an error of all results of the step
+        logs        - is called after every step as logs(begin, end) with the datetimes of the step, and returns a list
+                      of ptLog: what the tested server wrote in this time. The suite attaches them to the results of
+                      the step, together with the logs of addLog()
         """
         self._after_round = after_round
         self._problems = problems
+        self._logs = logs
         self._metrics = ptRunMetrics(self.suite, self.options.metrics_url, self.options.grafana_url,
                                      disk_path=self._disk_path)
         self._metrics.start(self._dashboards)
@@ -282,6 +306,27 @@ class ptGrowthSuite:
         if self._current:
             self._current['cmdline'] = cmdline
             self._reportCurrent()
+
+    def addLog(self, path, kind='client', description=''):
+        """
+        Adds a file to the logs of the current step, by default as a log of the load tool. Can be on_log of ptK6: then
+        every result has the output of k6 in PerfTracker
+        """
+        self._step_logs.append(ptLog(str(path), kind, description))
+
+    def _attachLogs(self, step, tests, begin, end):
+        """The logs must not break a run: the results are more important"""
+        logs, self._step_logs = self._step_logs, []
+        if self._logs_off:
+            return
+        try:
+            logs = list(self._logs(begin, end) if self._logs else []) + logs
+            for log in logs:
+                if self.suite.attachTestLog(tests, log.path, log.kind, log.description, log.filename) is None:
+                    self._logs_off = True  # there is no server, or it stores no files
+                    return
+        except Exception as e:
+            logging.warning("step '%s': the logs are not attached: %s" % (step.name, e))
 
     def _run(self, tests):
         options = self.options
@@ -378,6 +423,7 @@ class ptGrowthSuite:
         self._current = {'tag': step.name, 'group': step.charts[0][0] if step.charts else None,
                          'category': self._category(size), 'description': step.description}
         self._reportCurrent()
+        self._step_logs = []
         run_begin = time.time()
         try:
             results = list(step.run())
@@ -398,9 +444,11 @@ class ptGrowthSuite:
         problems = self._problems() if self._problems else []
         if problems:
             logging.error("step '%s': %s" % (step.name, ', '.join(problems)))
+        tests = []
         for result in results:
             result.errors += len(problems)
-            self._addResult(step, result, size, begin, end)
+            tests.append(self._addResult(step, result, size, begin, end))
+        self._attachLogs(step, tests, begin, end)
 
     @staticmethod
     def _datetime(moment):
@@ -425,6 +473,7 @@ class ptGrowthSuite:
             test.seq_num = rank * MAX_ROUNDS + self._points[rank]
         self._metrics.addTest(test, step.name, size, score=result.score)
         self.suite.addTest(test)
+        return test
 
     def _upload(self, must_succeed=True):
         self._metrics.updateLinks()

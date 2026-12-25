@@ -49,6 +49,9 @@ PT_SERVER_DEFAULT_URL = "http://127.0.0.1:9000"
 MAX_TEXT_LEN = 1024
 MAX_ARTIFACT_NAME_LEN = 128
 MAX_ARTIFACT_DESCRIPTION_LEN = 256
+# The server shows the logs of a test in the sidebar of its result, and stores them for this time
+LOG_KINDS = {'server': 'server_log', 'client': 'client_log'}
+LOG_TTL_DAYS = 90
 
 # (connect, read) timeouts in seconds: a server that doesn't answer must not hang the suite forever
 PT_SERVER_TIMEOUT_SEC = (10, 300)
@@ -212,10 +215,11 @@ class ptServer:
 
 class ptArtifact:
     def __init__(self, pt_server=None, uuid1=None, filename='', description='', ttl_days=None,
-                 mime=None, inline=None, compression=None, linked_uuids=None, validate=True):
+                 mime=None, inline=None, compression=None, linked_uuids=None, validate=True, kind=None):
         """
         ttl_days, mime, inline, compression - None means the default of the server for a new artifact (180 days,
                       guessed from the file name, False, False), and no change for an existing one
+        kind        - 'server_log' or 'client_log' for a log of a test, see ptSuite.attachTestLog()
         """
         assert isinstance(pt_server, ptServer)
         assert linked_uuids is None or type(linked_uuids) is list
@@ -230,6 +234,7 @@ class ptArtifact:
         self.expires_dt = datetime.datetime.now() + datetime.timedelta(days=180 if ttl_days is None else ttl_days)
         self.inline = inline
         self.compression = compression
+        self.kind = kind
         self.linked_uuids = set([str(u) for u in linked_uuids]) if linked_uuids else set()
         self.unlinked_uuids = set()
 
@@ -273,6 +278,7 @@ class ptArtifact:
         """
         return {'description': self.description or None, 'ttl_days': self.ttl_days, 'mime': self.mime,
                 'filename': self.filename or None, 'inline': self.inline, 'compression': self.compression,
+                'kind': self.kind,
                 'linked_uuids': json.dumps(list(self.linked_uuids)),
                 'unlinked_uuids': json.dumps(list(self.unlinked_uuids))
                 }
@@ -988,7 +994,8 @@ class ptSuite:
     def addArtifact(self, uuid1=None):
         return ptArtifact(pt_server=self.pt_server, uuid1=uuid1)
 
-    def attachFile(self, filepath, description='', filename=None, mime=None, inline=True, ttl_days=180, node=None):
+    def attachFile(self, filepath, description='', filename=None, mime=None, inline=True, ttl_days=180, node=None,
+                   tests=None, kind=None):
         """
         Uploads a file and links it to the job. Another call with the same file name replaces the file, so a suite can
         attach a log many times while it grows.
@@ -998,6 +1005,8 @@ class ptSuite:
         inline   - show the file in the browser, otherwise download it
         node     - a ptEnvNode of the job. Then the file belongs to this node and not to the job, and the server
                    offers it next to the node: the configuration of a database, for example
+        tests    - a list of ptTest. Then the file belongs to these tests and not to the job, see attachTestLog()
+        kind     - see ptArtifact
 
         Returns the ptArtifact, or None if the job is not uploaded to a server (see upload()), or if the server is
         configured to store no artifacts.
@@ -1005,7 +1014,8 @@ class ptSuite:
         if self._save_to_file or not self.project_name:
             return None
         filename = (filename or os.path.basename(filepath))[-MAX_ARTIFACT_NAME_LEN:]  # keep the extension
-        owner = node.uuid if node else self.uuid
+        owners = [test.uuid for test in tests] if tests else [node.uuid if node else self.uuid]
+        owner = owners[0]
         artifact = self._attached.get((owner, filename)) or self.addArtifact()
         artifact.filename = filename
         artifact.description = description[:MAX_ARTIFACT_DESCRIPTION_LEN]
@@ -1015,7 +1025,8 @@ class ptSuite:
         artifact.inline = inline
         artifact.compression = True
         artifact.ttl_days = ttl_days
-        artifact.linked_uuids = {str(owner)}
+        artifact.kind = kind
+        artifact.linked_uuids = {str(uuid1) for uuid1 in owners}
 
         response = artifact.upload(filepath)
         if response.status_code == httplib.NOT_IMPLEMENTED:
@@ -1024,8 +1035,25 @@ class ptSuite:
         if response.status_code != httplib.OK:
             raise ptRuntimeException("can't attach the file %s, status %d: %s" %
                                      (filepath, response.status_code, response.text))
-        self._attached[(owner, filename)] = artifact
+        if not tests:  # a run has thousands of tests, and nobody attaches a log of a test again
+            self._attached[(owner, filename)] = artifact
         return artifact
+
+    def attachTestLog(self, tests, filepath, kind='server', description='', filename=None):
+        """
+        Uploads what the tested server or the load tool wrote while a test ran. The page of the job shows it in the
+        sidebar of the result, in "Server logs" or "Client logs". The server stores it for 90 days.
+
+        tests - a ptTest, or a list of them if the file is the log of several results of one measurement
+        kind  - 'server' or 'client'
+
+        Returns the same as attachFile(). The tests can be added to the job and uploaded later.
+        """
+        _check(kind in LOG_KINDS, "the kind of a log must be one of: %s" % ', '.join(LOG_KINDS))
+        tests = [tests] if isinstance(tests, ptTest) else list(tests)
+        _check(tests, "a log needs a test")
+        return self.attachFile(filepath, description, filename=filename, mime='text/plain', ttl_days=LOG_TTL_DAYS,
+                               tests=tests, kind=LOG_KINDS[kind])
 
     def registerHost(self, host):
         """

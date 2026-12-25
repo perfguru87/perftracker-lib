@@ -39,7 +39,7 @@ class ptK6Exception(Exception):
 
 class ptK6:
     def __init__(self, results_dir, scripts_dir='.', container=None, container_results_dir=None, otlp_url=None,
-                 tags=None, on_start=None):
+                 tags=None, on_start=None, on_log=None):
         """
         results_dir - folder on this computer for the summary and the log of every run
         scripts_dir - folder with the scripts, as k6 sees it: with a container, it is a path in the container
@@ -48,6 +48,8 @@ class ptK6:
         otlp_url    - send live metrics there with OpenTelemetry: 'http://localhost:8428/opentelemetry/v1/metrics'
         tags        - tags for the live metrics of all runs: {'run': '5cc0b364'}
         on_start    - is called before every run with its command line for people
+        on_log      - is called after every run with the path of its log, also if k6 has failed. The log has the
+                      command line, what k6 has printed, and the exit code
         """
         if container and not container_results_dir:
             raise ValueError("container_results_dir is needed with a container")
@@ -57,6 +59,7 @@ class ptK6:
         self.otlp_url = otlp_url
         self.tags = tags or {}
         self.on_start = on_start
+        self.on_log = on_log
         self._k6_results_dir = container_results_dir if container else self.results_dir
         os.makedirs(self.results_dir, exist_ok=True)
 
@@ -106,10 +109,19 @@ class ptK6:
         if self.on_start:
             self.on_start(cmdline)
         logging.debug("%s ..." % cmdline)
+        started = self._logLine('info', cmdline)
         process = subprocess.run(cmd, env={**os.environ, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  encoding='utf-8', errors='replace')
+        output = process.stdout + process.stderr
+        failed = process.returncode not in (0, EXIT_THRESHOLDS)
+        if output and not output.endswith('\n'):
+            output += '\n'
+        finished = 'k6 has finished with the exit code %d%s' % (
+            process.returncode, ', its thresholds are not met' * (process.returncode == EXIT_THRESHOLDS))
         with open(log, 'w', encoding='utf-8') as f:
-            f.write(process.stdout + process.stderr)
+            f.write(started + output + self._logLine('error' if failed else 'info', finished))
+        if self.on_log:
+            self.on_log(log)
         if process.returncode not in (0, EXIT_THRESHOLDS):
             raise ptK6Exception("k6 failed with %d, see %s:\n%s" % (process.returncode, log, process.stderr[-2000:]))
         if not os.path.exists(summary):
@@ -119,6 +131,12 @@ class ptK6:
             logging.warning("k6: %s" % line[:300])
         with open(summary, encoding='utf-8') as f:
             return ptK6Run(json.load(f), cmdline, process.returncode != EXIT_THRESHOLDS)
+
+    @staticmethod
+    def _logLine(level, message):
+        """In the format of the lines of k6"""
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds')
+        return 'time="%s" level=%s msg=%s source=perftracker\n' % (now, level, json.dumps(message))
 
     def _cmdlineForPeople(self, script, params):
         """Without secrets, long values and the export of metrics"""

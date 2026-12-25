@@ -141,6 +141,33 @@ suite.attachFile("/tmp/server.log", "Log of the tested server")
 Another call with the same file name replaces the file, so a suite can attach a log many times while it grows. With
 `--pt-to-file` it does nothing. If the server is configured to store no artifacts, the suite goes on with a warning.
 
+### Attach the logs to a test
+
+```
+test = ptTest("GET", scores=[120])
+suite.addTest(test)
+suite.attachTestLog(test, "/tmp/server.log", "server")
+suite.attachTestLog(test, "/tmp/k6.log", "client")
+```
+
+The file is what the tested server (`server`) or the load tool (`client`) wrote while the test ran. The page of the job
+shows these files in the sidebar of the result, as "Server logs" and "Client logs". The server stores them for 90 days.
+The first argument can be a list, if several tests are the results of one measurement.
+
+`ptGrowthSuite` does it for every step. Give `run()` a function that returns the logs of the server for a time, and make
+`addLog` the `on_log` of `ptK6`:
+
+```
+def logs(begin, end):
+    with open("/tmp/server.log", "w") as f:
+        subprocess.run(["docker", "logs", "--since", begin.isoformat(), "--until", end.isoformat(), "server"],
+                       stdout=f, stderr=subprocess.STDOUT)
+    return [ptLog("/tmp/server.log")]
+
+k6 = ptK6("/tmp/results", scripts_dir="k6", on_start=suite.reportCommand, on_log=suite.addLog)
+suite.run(tests, logs=logs)
+```
+
 ### Long texts
 
 The server stores up to 1024 characters of a command line and of a test description. The library cuts longer ones, so
