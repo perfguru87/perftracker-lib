@@ -95,15 +95,17 @@ class K6Test(unittest.TestCase):
         self.assertEqual(logs, [os.path.join(self.folder, 'get-1.log')])
         with open(logs[0]) as f:
             first, *output, last = f.read().splitlines()
-        self.assertRegex(first, r'^time="\d{4}-\d\d-\d\dT[\d:.]+\+00:00" level=info msg="%s" source=perftracker$' % run.cmdline)
+        self.assertRegex(first, r'^time="\d{4}-\d\d-\d\dT[\d:.]+\+00:00" level=info msg="%s" source=perftracker$' %
+                         run.cmdline)
         self.assertIn('some output', output)
         self.assertRegex(last, 'level=info msg="k6 has finished with the exit code 0"')
         k6.run('get.js', 'get-2', code=99)
         with self.assertRaises(ptK6Exception):
             k6.run('get.js', 'get-3', code=107, message='no such file')
         self.assertEqual([os.path.basename(path) for path in logs], ['get-1.log', 'get-2.log', 'get-3.log'])
-        for path, text in zip(logs[1:], ('level=info msg="k6 has finished with the exit code 99, its thresholds are not met"',
-                                         'level=error msg="k6 has finished with the exit code 107"')):
+        ends = ('level=info msg="k6 has finished with the exit code 99, its thresholds are not met"',
+                'level=error msg="k6 has finished with the exit code 107"')
+        for path, text in zip(logs[1:], ends):
             with open(path) as f:
                 self.assertIn(text, f.read().splitlines()[-1])
 

@@ -114,10 +114,12 @@ class ptK6:
                                  encoding='utf-8', errors='replace')
         output = process.stdout + process.stderr
         failed = process.returncode not in (0, EXIT_THRESHOLDS)
+        if output and not output.endswith('\n'):
+            output += '\n'
+        finished = 'k6 has finished with the exit code %d%s' % (
+            process.returncode, ', its thresholds are not met' * (process.returncode == EXIT_THRESHOLDS))
         with open(log, 'w', encoding='utf-8') as f:
-            f.write(started + output + ('' if not output or output.endswith('\n') else '\n') +
-                    self._logLine('error' if failed else 'info', 'k6 has finished with the exit code %d%s' % (
-                        process.returncode, ', its thresholds are not met' * (process.returncode == EXIT_THRESHOLDS))))
+            f.write(started + output + self._logLine('error' if failed else 'info', finished))
         if self.on_log:
             self.on_log(log)
         if process.returncode not in (0, EXIT_THRESHOLDS):
