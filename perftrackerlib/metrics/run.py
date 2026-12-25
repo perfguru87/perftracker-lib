@@ -90,7 +90,8 @@ class ptRunMetrics:
         """
         Adds the run to the filter of the dashboards, and starts to send the load of this computer.
 
-        dashboards - more dashboards for the links of the job: {'Grafana: my product': 'uid of the dashboard'}
+        dashboards - more dashboards for the links of the job: {'Grafana: my product': 'uid of the dashboard'}. They
+                     have to be in Grafana. suite.addDashboard() uploads a dashboard, and needs no link here
         """
         if not self.victoria:
             return

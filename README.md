@@ -258,6 +258,25 @@ suite.upload()
   you have other ones, see `containers` in `perftrackerlib/metrics/usage.py`
 - If VictoriaMetrics is down, the suite goes on with warnings
 
+### Bring the dashboard of your product
+
+A suite can have its own dashboard of Grafana, with the metrics of the product that it tests. Keep the JSON of the dashboard
+next to the suite, and send it at every start:
+
+```
+suite.addDashboard("grafana/my-product.json")  # after suite.handleOptions()
+```
+
+- The PerfTracker server puts the dashboard into its Grafana, and links the job and its comparisons to it. The suite needs
+  no address and no password of Grafana
+- The server updates the dashboard only when the file has changed, so the call costs nothing. Changes made in Grafana stay
+  until then. To keep them, export the dashboard as JSON, and replace the file
+- The dashboard needs its own `uid` and `title`. The link sets the variable `run`: give your metrics the label `run` with the
+  value of `metrics.run_id`, and use `{run="$run"}` in the queries. With a variable `comparison` too, there is one link for all
+  jobs of a comparison, see the README of the server
+- It needs a server since 0.5.2 or 1.0.0-alpha.3. If the server is older, or something else is wrong, then the suite goes on
+  with a warning
+
 ### Find out what gets slower when the data grows
 
 `ptGrowthSuite` repeats all tests in rounds. Every round adds one batch of data and one point to every chart, until the

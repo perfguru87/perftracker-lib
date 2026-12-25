@@ -282,7 +282,8 @@ class ptGrowthSuite:
         version    - for example gitVersion(folder)
         params     - more settings: {'storage': 'PostgreSQL 18'}. They are the first ones, because a comparison names
                      its jobs after the first parameter that differs
-        dashboards - more dashboards of Grafana for the links of the job: {'Grafana: my product': 'its uid'}
+        dashboards - more dashboards of Grafana for the links of the job: {'Grafana: my product': 'its uid'}. They have
+                     to be in Grafana. suite.suite.addDashboard() uploads a dashboard, and needs no link here
         docker     - True if the tested product runs in Docker on this computer. If Docker has a virtual machine, then
                      the job shows this machine inside of the computer, because the tests can use only its CPUs and
                      memory
