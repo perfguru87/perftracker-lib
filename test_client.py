@@ -114,6 +114,22 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(files[0][0], files[2][0])
         self.assertNotEqual(files[0][0], files[1][0])
 
+    def test_attach_log_of_tests(self):
+        rate, latency = ptTest('rate', scores=[1]), ptTest('latency', scores=[1])
+        first = self.suite.attachTestLog([rate, latency], self.file('server.log', 'line 1'), description='Server')
+        second = self.suite.attachTestLog(rate, self.file('server.log', 'line 2'), 'client')
+        (path, form), (path2, form2) = self.uploaded_files()
+        self.assertNotEqual(path, path2)  # the logs of a test are never replaced
+        self.assertEqual((first.kind, second.kind), ('server_log', 'client_log'))
+        self.assertEqual((form['kind'], form['ttl_days'], form['mime'], form['description']),
+                         (b'server_log', b'90', b'text/plain', b'Server'))
+        self.assertEqual(sorted(json.loads(form['linked_uuids'])), sorted([str(rate.uuid), str(latency.uuid)]))
+        self.assertEqual((form2['kind'], json.loads(form2['linked_uuids'])), (b'client_log', [str(rate.uuid)]))
+        for tests, kind in (([], 'server'), (rate, 'other')):
+            self.assertRaises(AssertionError, self.suite.attachTestLog, tests, self.file('a.log', ''), kind)
+        self.suite.attachFile(self.file('a.txt', ''))
+        self.assertNotIn('kind', self.uploaded_files()[-1][1])  # an old server gets what it knows
+
     def test_software_of_a_node(self):
         node = json.loads(json.dumps(ptVM('db', software={'PostgreSQL': '18.7'}), cls=ptJsonEncoder))
         self.assertEqual(node['software'], {'PostgreSQL': '18.7'})
