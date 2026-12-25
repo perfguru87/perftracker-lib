@@ -1,0 +1,16 @@
+requests
+python-dateutil
+citizenshell
+paramiko
+scp
+
+[:python_version >= "3.13"]
+standard-telnetlib
+
+[perf]
+psutil
+
+[test]
+pycodestyle
+coverage
+psutil

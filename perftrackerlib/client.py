@@ -730,7 +730,8 @@ class ptSuite:
                  product_name=None, product_ver=None, regression_name=None,
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
-                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True):
+                 pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True,
+                 live_output=True):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
         suite_name - suite name to filter/search: 'disk tests'
@@ -784,6 +785,7 @@ class ptSuite:
 
         self._heartbeat_enabled = heartbeat
         self._live_results = live_results
+        self._live_output = live_output
         self._heartbeat = None
         self._current_test = None
         self._uploaded = False
@@ -919,6 +921,10 @@ class ptSuite:
     @staticmethod
     def _encodeTest(test):
         return json.dumps(test, cls=ptJsonEncoder)
+
+    def _outputUrl(self):
+        """Where ptHeartbeat sends the output of this process"""
+        return "%s/%d/job/%s/output" % (self.pt_server.api_url, self.project_id, self.uuid)
 
     def _heartbeatRequest(self):
         """Returns the url and the json for ptHeartbeat"""
@@ -1278,6 +1284,8 @@ class ptSuite:
                      help="Do not report to perftracker that the job is running, its progress and how it has ended")
         g.add_option("--pt-no-live-results", action="store_true",
                      help="Do not send every result at once, only when the suite uploads the whole job")
+        g.add_option("--pt-no-live-output", action="store_true",
+                     help="Do not send what this process prints to stdout and stderr, so the job has no 'Test output'")
         option_parser.add_option_group(g)
 
     def handleOptions(self, options):
@@ -1324,6 +1332,8 @@ class ptSuite:
             self._heartbeat_enabled = False
         if _exists(options, 'pt_no_live_results'):
             self._live_results = False
+        if _exists(options, 'pt_no_live_output'):
+            self._live_output = False
 
         self.validateProjectName()
         self.start()

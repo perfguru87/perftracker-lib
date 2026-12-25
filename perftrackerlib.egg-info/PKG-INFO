@@ -1,0 +1,459 @@
+Metadata-Version: 2.4
+Name: perftrackerlib
+Version: 0.9.0
+Summary: Python package with perftracker client, tools, tests and libraries
+Home-page: http://www.perftracker.org
+Author: perfguru87
+Author-email: perfguru87@gmail.com
+License: MIT License
+Keywords: performance tests tools selenium webdriver perftracker client
+Classifier: Development Status :: 3 - Alpha
+Classifier: Intended Audience :: Developers
+Classifier: Topic :: Software Development :: Testing
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3 :: Only
+Requires-Python: >=3.9
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: requests
+Requires-Dist: python-dateutil
+Requires-Dist: citizenshell
+Requires-Dist: paramiko
+Requires-Dist: scp
+Requires-Dist: standard-telnetlib; python_version >= "3.13"
+Provides-Extra: perf
+Requires-Dist: psutil; extra == "perf"
+Provides-Extra: test
+Requires-Dist: pycodestyle; extra == "test"
+Requires-Dist: coverage; extra == "test"
+Requires-Dist: psutil; extra == "test"
+Dynamic: author
+Dynamic: author-email
+Dynamic: classifier
+Dynamic: description
+Dynamic: description-content-type
+Dynamic: home-page
+Dynamic: keywords
+Dynamic: license
+Dynamic: license-file
+Dynamic: provides-extra
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary
+
+# perftracker-lib
+A client library for the [perftracker](https://github.com/perfguru87/perftracker) and a set of libraries for performance testing
+
+## Supported python version
+
+python3.9+
+
+## Building and installing the perftracker-client python package
+
+Installing from pypi.org:
+
+```
+pip install perftrackerlib
+```
+
+Installing from sources:
+
+```
+python3 -m pip install .
+```
+
+## Usage Examples
+
+### Python-written Test Suites
+
+Minimalistic test suite:
+```
+python3 ./examples/pt_suite_example_minimal.py --pt-title="Website suite run" --pt-url http://perftracker.localdomain:9000
+```
+
+Simulate a 'website' suite run and upload results:
+```
+python3 ./examples/pt_suite_example_fake.py -v --pt-title="Website suite run" --pt-project="Default project" --pt-url http://perftracker.localdomain:9000
+```
+
+Use code like `examples/pt_suite_example_populate.sh` to mass populate perftracker with fake data
+
+### Job status and progress
+
+While a suite is running, the library sends a heartbeat to the server every 5 seconds, even if there are no new results.
+So the 'Jobs' page shows which jobs are running, their progress and the remaining time. It starts in
+`suite.handleOptions()`, or in the first `suite.upload()`. Otherwise call `suite.start()`.
+
+| Status | When |
+|---|---|
+| Running | the server gets heartbeats |
+| Stale | no heartbeats for 15 seconds: the process is frozen or killed with SIGKILL, or the network is down |
+| Completed | the process has exited, or `suite.complete()` |
+| Aborted | an unhandled exception, an exit without uploaded results, or `suite.abort("reason")` |
+| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")`. A suite that handles the signal and starts another test goes on, and the signal is forgotten |
+
+Tell the library the amount of work to see the progress and the remaining time. The units can be any:
+
+```
+for n, test in enumerate(tests):
+    suite.setProgress(n, len(tests))
+    suite.addTest(run(test))
+    suite.upload()
+suite.setProgress(len(tests), len(tests))
+```
+
+Or add all the tests in advance with `status='NOTTESTED'`, and change the status when a test is done.
+
+The page of the job shows which test runs now, and for how long. Nothing is needed for that if the suite runs its tests
+with `test.execute()`:
+
+```
+test = ptTest("Benchmark", group="My group", category="1 client", cmdline="bench -c 1")
+test.execute()
+suite.addTest(test)
+```
+
+The library can't see a test that runs in another way. Then call `suite.setCurrentTest(tag, ...)` before the test, and
+`suite.setCurrentTest(None)` after it.
+
+While a suite is running, its charts show the X axis of the whole run. The server takes it from the last completed run of the
+same command, so nothing is needed for that. To have it in the first run too, tell the library which categories the tests of
+a chart are going to have (an old server ignores it):
+
+```
+suite.planTests("Benchmark", ["%d clients" % n for n in range(1, 21)], group="My group")
+```
+
+If your suite handles an error itself and then calls `sys.exit()`, call `suite.abort()` before, because the library can't
+see the exit code. To turn the heartbeats off use `--pt-no-heartbeat` or `ptSuite(heartbeat=False)`.
+See `examples/pt_suite_example_progress.py`.
+
+### Live results
+
+The library sends every result to the server in about a second after `suite.addTest()`, so there is no need to call
+`suite.upload()` after every test. Only new and changed tests are sent. Still call `suite.upload()` in the end: it sends the
+whole job with its links and nodes, links it to its regression, and marks it as completed.
+
+- It works together with the heartbeats, and needs a PerfTracker server that supports it. With an older one the results
+  appear after `suite.upload()`
+- If the suite rewrites an existing job (`--pt-replace` or `ptSuite(uuid1=...)`), the old results stay until the first
+  `suite.upload()`, and only then the live results start
+- To turn it off use `--pt-no-live-results` or `ptSuite(live_results=False)`
+
+### Live output
+
+The library catches everything that the process of the suite prints to its stdout and stderr, and sends it to the server
+together with the heartbeats. The page of the job shows it in the tab "Test output" while the job runs, with a switch
+between both streams and each of them.
+
+- It is the real output of the process: of Python, of the C libraries, and of the child processes, e.g. docker or a load
+  tool. The output still goes to the terminal or the file where it went before. If it went to a terminal, then the
+  programs still see a terminal
+- A Python program buffers its stdout if it is not a terminal, so `print()` can come later than a line of the log, as in
+  a file. Use `print(..., flush=True)` or `python -u` if the order matters
+- **The output can have secrets**, e.g. a password in a command line that the suite logs. Everyone who can open the job
+  can read it
+- It works together with the heartbeats, and needs a PerfTracker server that supports it. The server keeps up to 64 MB of
+  the output of a job
+- To turn it off use `--pt-no-live-output` or `ptSuite(live_output=False)`
+
+### The host that runs the suite
+
+```
+host = suite.addNode(ptHost.local())
+suite.registerHost(host)
+```
+
+`ptHost.local()` finds the OS, the model, the CPUs, the memory, and the size of the disk of this computer. It does not send
+the identifiers of the hardware, only a hash that is the same for all runs on this computer.
+
+`suite.registerHost()` adds the host to the page 'Hosts' of the server, or updates it there. Call it before the first
+`suite.upload()`, then the page of the host also lists the jobs that ran on it. If the host can't be registered, the suite
+goes on with a warning.
+
+On macOS, on Windows, and with Docker Desktop, containers run in a virtual machine, and can use only its CPUs and memory. If
+the tests run in containers, add this machine to the host, and the containers to the machine. The server shows all layers
+with their limits:
+
+```
+machine = ptVM.localDocker(host, nested=True)       # None if Docker has no virtual machine
+docker = host.addNode(machine) if machine else host
+database = docker.addNode(ptVM("my_suite_database", virt_type="Docker container", cpus=2, ram_gb=8,
+                               software={"PostgreSQL": "18.7"}))
+```
+
+`software` is what is installed on a node, with the versions. A file can belong to a node, for example the configuration
+of its database. The server offers to download it next to the node:
+
+```
+suite.attachFile("/tmp/postgresql.conf", "Settings of PostgreSQL", node=database)
+```
+
+Give the containers of a suite their own names, as `my_suite_database`: then the containers of two suites can exist
+together.
+
+### Attach a file to the job
+
+```
+suite.attachFile("/tmp/server.log", "Log of the tested server")
+```
+
+Another call with the same file name replaces the file, so a suite can attach a log many times while it grows. With
+`--pt-to-file` it does nothing. If the server is configured to store no artifacts, the suite goes on with a warning.
+
+### Attach the logs to a test
+
+```
+test = ptTest("GET", scores=[120])
+suite.addTest(test)
+suite.attachTestLog(test, "/tmp/server.log", "server")
+suite.attachTestLog(test, "/tmp/k6.log", "client")
+```
+
+The file is what the tested server (`server`) or the load tool (`client`) wrote while the test ran. The page of the job
+shows these files in the sidebar of the result, as "Server logs" and "Client logs". The server stores them for 90 days.
+The first argument can be a list, if several tests are the results of one measurement.
+
+`ptGrowthSuite` does it for every step. Give `run()` a function that returns the logs of the server for a time, and make
+`addLog` the `on_log` of `ptK6`:
+
+```
+def logs(begin, end):
+    with open("/tmp/server.log", "w") as f:
+        subprocess.run(["docker", "logs", "--since", begin.isoformat(), "--until", end.isoformat(), "server"],
+                       stdout=f, stderr=subprocess.STDOUT)
+    return [ptLog("/tmp/server.log")]
+
+k6 = ptK6("/tmp/results", scripts_dir="k6", on_start=suite.reportCommand, on_log=suite.addLog)
+suite.run(tests, logs=logs)
+```
+
+### Long texts
+
+The server stores up to 1024 characters of a command line and of a test description. The library cuts longer ones, so
+that the server does not refuse the job.
+
+### Long suites
+
+`suite.upload()` raises an exception if the server is down. Between the tests of a long suite, let it go on, the next upload
+sends all the results again:
+
+```
+suite.upload(must_succeed=False)
+```
+
+### Create the load with k6
+
+`ptK6` runs a [k6](https://k6.io) script on this computer, or in a running container with
+`ptK6(..., container="client", container_results_dir="/results")`:
+
+```
+from perftrackerlib.load.k6 import ptK6
+
+ptK6.copyHelper("k6")  # k6/pt.js
+k6 = ptK6("/tmp/results", scripts_dir="k6")
+run = k6.run("get.js", "get-8-workers", url="http://localhost/", workers=8, seconds=10)
+suite.addTest(ptTest("GET", category="8 workers", metrics="ms, p95", less_better=True, cmdline=run.cmdline,
+                     scores=[run.get("http_req_duration", "p(95)")], begin=run.begin, end=run.end))
+```
+
+The script gets the parameters in upper case, for example `__ENV.WORKERS`. The helper `pt.js` has what most scripts need:
+
+| Function | What it does |
+|---|---|
+| `handleSummary` | Writes the results for `ptK6`. Every script has to export it: `export { handleSummary } from './pt.js';` |
+| `measured(run)` | Calls `run()`. `run.begin` and `run.end` in Python are the first start and the last end of all workers |
+| `repeat(run, {seconds, loops, workers, warmup})` | Calls `run(true)` for this time or number of loops, after a warm-up with `run(false)` |
+| `share(total, workers)` | The part of the total work for this worker |
+| `TREND_STATS` | For `summaryTrendStats` in the options of the script |
+
+`run.cmdline` hides the parameters that look like secrets by their name, such as `token` or `password`.
+See `examples/pt_suite_example_k6.py`.
+
+### Show the results and the load of the computers in Grafana
+
+The PerfTracker server comes with VictoriaMetrics, Grafana, and three dashboards: `perf-run` shows a whole run over time,
+`perf-chart` one chart of the results, with the CPU, memory, disk and network during its tests, and `perf-env` only the
+environment: the load of the client, the server and the database, with the used part of their limits. It shows which of
+them is saturated. `ptRunMetrics` sends them the data, and adds the links to the job and to its tests. Add the nodes of the
+job before `start()`: it sends their CPUs, memory and limits of the disk for `perf-env`.
+
+```
+from perftrackerlib.metrics.run import ptRunMetrics
+
+metrics = ptRunMetrics(suite, "http://localhost:8031", "http://localhost:8032/grafana")  # after suite.handleOptions()
+metrics.start()
+for size in 1000, 2000, 3000:
+    ...  # run the test
+    test = ptTest("Search", category="%d rows" % size, scores=[score], begin=begin, end=end)
+    metrics.addStep("Search", size, begin, end)
+    metrics.addTest(test, "Search", size)  # the size is the X axis in Grafana
+    suite.addTest(test)
+metrics.sendUsage()
+metrics.stop()
+suite.upload()
+```
+
+- It measures the load of the computer that runs the suite, for that install `perftrackerlib[perf]`
+- The load of containers and of PostgreSQL has to come from cAdvisor, node-exporter and postgres-exporter, with the label
+  `run` that has the value of `metrics.run_id`. The charts are empty without them. The dashboards know the containers
+  with the names that end with `perf_client`, `perf_server` and `perf_database`, for example `my_suite_perf_server`. If
+  you have other ones, see `containers` in `perftrackerlib/metrics/usage.py`
+- If VictoriaMetrics is down, the suite goes on with warnings
+
+### Find out what gets slower when the data grows
+
+`ptGrowthSuite` repeats all tests in rounds. Every round adds one batch of data and one point to every chart, until the
+target size or the time limit. PerfTracker knows the X axis of all charts from the beginning, and shows the progress, the
+running test and the remaining time. The suite has the options `--quick`, `--batch`, `--workers`, `--target`,
+`--time-limit`, `--pause`, and sends its data to Grafana if you give it `--metrics-url`:
+
+```
+suite = ptGrowthSuite("My suite", unit="rows", batch=1000, target=10000, workers=[1, 8],
+                      quick={"batch": 100, "target": 300})
+
+class Search:
+    def grows(self, options):         # how many rows it adds
+        return 0
+
+    def steps(self, options, size):   # the size is the planned number of rows before the test
+        yield ptStep("Search", self.measure, charts=[("Search", "Search by name")])
+
+    def measure(self):
+        ...                           # the load
+        yield ptResult("Search", "Search by name", latency, "ms", less_better=True)
+
+options = suite.parse()
+suite.describe("My product", gitVersion("."))
+sys.exit(suite.run([Insert(), Search()]))
+```
+
+- **Start with data that is already there:** `suite.run(tests, start=500000)`. The first round has this size.
+- **Another X axis than the size of the data,** for example the number of clients: give the steps `x="8 clients"`, and put
+  the size into the tag, so that each size is a line of the chart. `ptSizes(1000, 100000).reached(size)` says at which
+  sizes such a test runs. The charts of Grafana always have the size as the X axis, so these tests have no chart there.
+
+See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
+
+### Give the containers the same limits in every run
+
+`ptProfiles` is a list of profiles, each one has the limits of the CPU, memory and disk for any set of containers. With it,
+`ptGrowthSuite` has the option `--profile`, and the job shows the profile and the limits:
+
+```
+profiles = ptProfiles({
+    "common": {"client": {"cpus": 4, "memory_gb": 2}},           # in every profile
+    "external": {"perftracker_backend": {"cpus": 1, "memory_gb": 2}},  # on the same Docker, but not started by the suite
+    "profiles": {
+        "small": {"about": "2 vCPU and 8 GB",
+                  "server": {"cpus": 2, "memory_gb": 8},
+                  "database": {"cpus": 2, "memory_gb": 8, "disk_iops": 3600, "disk_mbps": 80}},
+        "medium": {...},
+    },
+}, overrides, default="small")  # overrides have the same format, and only the values that differ
+
+suite = ptGrowthSuite(..., profiles=profiles)
+options = suite.parse()
+docker = ptDocker()
+docker.check(suite.profile)     # stops if a container does not fit, warns if all of them together do not
+with open("limits.json", "w") as file:
+    json.dump(suite.profile.composeFile(docker.dataDisk("postgres:18")), file)
+...                             # docker compose -f compose.yaml -f limits.json up
+suite.run(tests, problems=ptContainersWatch(["server", "database"]).problems)  # finds containers without memory
+```
+
+`docker.resize(suite.profile)` gives the virtual machine of colima the size that all containers need together. It restarts
+Docker with all its containers. See `perftrackerlib/containers.py`.
+
+### Upload pre-generated files with tests results:
+
+Sometimes you don't want to write a python suite and just grab some files and export results. In this case
+you can use the pt-suite-uploader.py tool to parse test/json files (or even launch an external tool) and then
+upload results:
+```
+python3 ./tools/pt-suite-uploader.py -f ./examples/data/sample.txt
+python3 ./tools/pt-suite-uploader.py -f -j ./examples/data/sample.json
+python3 ./tools/pt-suite-uploader.py -- /bin/echo "tag: my test; score: 2.3;"
+...
+```
+
+### Manage artifacts (i.e. jobs and tests attachments)
+
+The perftracker server supports [artifact management](https://github.com/perfguru87/perftracker)
+An artifact is a file which can be stored as blob file and linked to test or job run, for example
+it can be test or job log, dump or some test data. Many to many links are allowed
+
+There are three ways how clients can managet the artifacts:
+1. perftracker REST API
+2. perftrackerlib/client.py - ptArfitact() class
+3. the ./tools/pt-artifact-ctl.py tool (see --help)
+
+Short introuduction to pt-artifact-ctl.py:
+
+a) Help
+
+```
+pt-artifact-ctl.py --help
+Usage: pt-artifact-ctl.py [options] command [command parameters]
+
+Description:
+    pt-artifact-ctl.py [options] upload ARTIFACT_FILE_TO_UPLOAD [ARTIFACT_UUID]
+    pt-artifact-ctl.py [options] update ARTIFACT_UUID
+    pt-artifact-ctl.py [options] delete ARTIFACT_UUID
+    pt-artifact-ctl.py [options] info ARTIFACT_UUID
+    pt-artifact-ctl.py [options] link ARTIFACT_UUID OBJECT_UUID
+    pt-artifact-ctl.py [options] unlink ARTIFACT_UUID OBJECT_UUID
+    pt-artifact-ctl.py [options] list [LIMIT]
+    pt-artifact-ctl.py [options] download ARTIFACT_UUID ARTIFACT_FILE_TO_SAVE
+
+Options:
+  -h, --help                  show this help message and exit
+  -v, --verbose               enable verbose mode
+  -p PT_SERVER_URL, --pt-server-url=PT_SERVER_URL
+                              perftracker url, default http://127.0.0.1:9000
+  -d DESCRIPTION, --description=DESCRIPTION
+                              artifact description
+  -m MIME, --mime=MIME        artifact mime type, default is guessed or
+                              'application/octet-stream'
+  -f FILENAME, --filename=FILENAME
+                              override artifact file name by given name
+  -z, --compression           inline decompression on every file view or
+                              download
+  -i, --inline                inline view in browser (do not download on click)
+  -t TTL, --ttl=TTL           time to live (days), default=180, 0 - infinite
+```
+
+b) Upload an artifact and link in to the test with uuid = $TEST_UUID
+
+```
+./pt-artifact-ctl.py upload ~/my_test.log
+./pt-artifact-ctl.py link $ARTIFACT_UUID $TEST_UUID
+```
+
+c) Upload an artifact, set infinite time to live, enable dynamic compression and enable inline view in the browser
+
+```
+./pt-artifact-ctl.py upload ~/my_test.log -iz -t 0
+```
+
+## Contributing a patch
+
+Make a change and test your code before commit:
+```
+python ./test.py
+```
+
+The tests need a perftracker server on http://127.0.0.1:9000 with a project named `Test`. GitHub Actions runs
+them for every pull request on all the supported Python versions.
+
+## Releasing a new version
+
+1. Update the version in `perftrackerlib/__init__.py` and in the `*.spec` files, and merge it to `master`
+2. Tag this commit and push the tag, e.g. `git tag v1.2.3 && git push origin v1.2.3`
+
+GitHub Actions then runs the tests, checks that the tag matches the version, and publishes the package to PyPI.
+
+## Release notes
+
+See [http://www.perftracker.org/client/#Release_Notes](http://www.perftracker.org/client/#Release_Notes)

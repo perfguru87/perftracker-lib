@@ -97,6 +97,23 @@ whole job with its links and nodes, links it to its regression, and marks it as 
   `suite.upload()`, and only then the live results start
 - To turn it off use `--pt-no-live-results` or `ptSuite(live_results=False)`
 
+### Live output
+
+The library catches everything that the process of the suite prints to its stdout and stderr, and sends it to the server
+together with the heartbeats. The page of the job shows it in the tab "Test output" while the job runs, with a switch
+between both streams and each of them.
+
+- It is the real output of the process: of Python, of the C libraries, and of the child processes, e.g. docker or a load
+  tool. The output still goes to the terminal or the file where it went before. If it went to a terminal, then the
+  programs still see a terminal
+- A Python program buffers its stdout if it is not a terminal, so `print()` can come later than a line of the log, as in
+  a file. Use `print(..., flush=True)` or `python -u` if the order matters
+- **The output can have secrets**, e.g. a password in a command line that the suite logs. Everyone who can open the job
+  can read it
+- It works together with the heartbeats, and needs a PerfTracker server that supports it. The server keeps up to 64 MB of
+  the output of a job
+- To turn it off use `--pt-no-live-output` or `ptSuite(live_output=False)`
+
 ### The host that runs the suite
 
 ```
