@@ -268,6 +268,11 @@ suite.describe("My product", gitVersion("."))
 sys.exit(suite.run([Insert(), Search()]))
 ```
 
+- **Start with data that is already there:** `suite.run(tests, start=500000)`. The first round has this size.
+- **Another X axis than the size of the data,** for example the number of clients: give the steps `x="8 clients"`, and put
+  the size into the tag, so that each size is a line of the chart. `ptSizes(1000, 100000).reached(size)` says at which
+  sizes such a test runs. The charts of Grafana always have the size as the X axis, so these tests have no chart there.
+
 See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
 
 ### Give the containers the same limits in every run

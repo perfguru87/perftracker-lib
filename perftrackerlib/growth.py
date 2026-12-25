@@ -28,6 +28,24 @@ two runs always have the same X axis.
     options = suite.parse()
     suite.describe("My product", "1.0")
     sys.exit(suite.run([Insert(), ...]))
+
+A run can start with data that is already there: suite.run(tests, start=500000). Then the first round has this size.
+
+A chart can have another X axis than the size of the data, for example the number of clients. Then each size is a line
+of the chart, so run such a test only at a few sizes, see ptSizes:
+
+    class Clients:
+        sizes = ptSizes(1000, 100000)
+
+        def grows(self, options):
+            return 0
+
+        def steps(self, options, size):
+            if self.sizes.reached(size):
+                tag = "Search, %d rows" % size
+                for clients in (1, 8, 64):
+                    yield ptStep("%s, %d clients" % (tag, clients), functools.partial(self.measure, tag, clients),
+                                 charts=[("Search by clients", tag)], x="%d clients" % clients)
 """
 
 __author__ = "perfguru87@gmail.com"
@@ -108,6 +126,30 @@ class ptStep:
     charts: list
     # What the step does, PerfTracker shows it while the step is running
     description: str = ""
+    # The X value of its results, if it is not the size of the data: '8 clients'. The steps of a chart must have
+    # different values. The size of the data belongs to the tag then, so that each size is a line of the chart
+    x: str = ""
+
+
+class ptSizes:
+    """
+    Says at which sizes of the data a test runs, if it does not run in every round: at the first planned size that is
+    not smaller than each of the given ones. Call reached() once for every size, in the order of the plan, as
+    steps() of a test does.
+
+        sizes = ptSizes(1000, 100000)
+        sizes.reached(0), sizes.reached(1500), sizes.reached(3000)   # False, True, False
+    """
+
+    def __init__(self, *sizes):
+        self._left = sorted(sizes)
+
+    def reached(self, size):
+        found = False
+        while self._left and size >= self._left[0]:
+            self._left.pop(0)
+            found = True
+        return found
 
 
 @dataclass
@@ -279,7 +321,7 @@ class ptGrowthSuite:
         self._dashboards = dashboards or {}
         return node
 
-    def run(self, tests, after_round=None, problems=None, logs=None):
+    def run(self, tests, after_round=None, problems=None, logs=None, start=0):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
 
@@ -289,6 +331,8 @@ class ptGrowthSuite:
         logs        - is called after every step as logs(begin, end) with the datetimes of the step, and returns a list
                       of ptLog: what the tested server wrote in this time. The suite attaches them to the results of
                       the step, together with the logs of addLog()
+        start       - the size of the data that is already there, if the run does not begin with no data. It is the size
+                      of the first round, so give a multiple of the batch to have the same X axis as other runs
         """
         self._after_round = after_round
         self._problems = problems
@@ -297,7 +341,7 @@ class ptGrowthSuite:
                                      disk_path=self._disk_path)
         self._metrics.start(self._dashboards)
         try:
-            return self._run(tests)
+            return self._run(tests, start)
         finally:
             self._metrics.stop()
 
@@ -328,10 +372,10 @@ class ptGrowthSuite:
         except Exception as e:
             logging.warning("step '%s': the logs are not attached: %s" % (step.name, e))
 
-    def _run(self, tests):
+    def _run(self, tests, start=0):
         options = self.options
         started = time.monotonic()
-        rounds = self._plan(tests)
+        rounds = self._plan(tests, start)
         self._done, self._total = 0, sum(len(step.charts) for steps in rounds for _, _, step in steps)
         logging.info("the plan: %d rounds, %d results" % (len(rounds), self._total))
         # Only a whole upload has the plan. Without it, the charts of the first round have no final X axis
@@ -373,22 +417,25 @@ class ptGrowthSuite:
         except Exception as e:  # the results are more important than a file
             logging.warning("the work after this round failed: %s" % e)
 
-    def _plan(self, tests):
+    def _plan(self, tests, start=0):
         """
         Goes through the whole run without any load, and tells PerfTracker the X axis of every chart.
         Returns the rounds, each one is a list of (test, size of the data before it, step)
         """
+        if start >= self.options.target:
+            raise ValueError("the data has %d %s already, so --target must be more than %d" % (
+                start, self.unit, self.options.target))
         # A test that deletes data has a negative number. A round as a whole must add data
         if sum(test.grows(self.options) for test in tests) <= 0:
             raise ValueError("the tests of a round do not add data in total, the suite would never end")
-        rounds, categories, size = [], {}, 0
+        rounds, categories, size = [], {}, start
         while size < self.options.target:
             steps = []
             for test in tests:
                 for step in test.steps(self.options, size):
                     steps.append((test, size, step))
                     for chart in step.charts:
-                        categories.setdefault(tuple(chart), []).append(self._category(size))
+                        categories.setdefault(tuple(chart), []).append(step.x or self._category(size))
                 size += test.grows(self.options)
             if not steps:
                 raise ValueError("the tests have no steps")
@@ -421,7 +468,7 @@ class ptGrowthSuite:
         # The tested system finishes its background work, and the steps are easy to tell apart in Grafana
         time.sleep(self.options.pause)
         self._current = {'tag': step.name, 'group': step.charts[0][0] if step.charts else None,
-                         'category': self._category(size), 'description': step.description}
+                         'category': step.x or self._category(size), 'description': step.description}
         self._reportCurrent()
         self._step_logs = []
         run_begin = time.time()
@@ -462,7 +509,7 @@ class ptGrowthSuite:
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
                                                  " ERRORS: %s" % result.errors if result.errors else ""))
         test = ptTest(
-            result.tag, group=result.group, category=self._category(size), metrics=result.metrics,
+            result.tag, group=result.group, category=step.x or self._category(size), metrics=result.metrics,
             scores=[result.score], less_better=result.less_better, errors=result.errors, loops=int(result.loops),
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
@@ -471,7 +518,8 @@ class ptGrowthSuite:
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1
             test.seq_num = rank * MAX_ROUNDS + self._points[rank]
-        self._metrics.addTest(test, step.name, size, score=result.score)
+        # The chart of Grafana has the size of the data as the X axis, so it can't show a step with another one
+        self._metrics.addTest(test, step.name, size, score=result.score, chart=not step.x)
         self.suite.addTest(test)
         return test
 

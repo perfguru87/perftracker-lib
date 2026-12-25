@@ -38,8 +38,12 @@ CHART_DASHBOARD = 'perf-chart'
 # to its environment
 ENV_DASHBOARD = 'perf-env'
 ENV_LINK = 'Grafana: environment'
-# The server shows a link of a test with this name as an icon of the chart
-CHART_LINK = 'Grafana chart'
+# The whole run over time, a link of the job. And the same dashboard at the time of one test, a link of the test
+RUN_LINK = 'Grafana: whole run'
+TEST_LINK = 'Grafana: this test'
+# The server shows a link of a test with this name as an icon of the chart. Older servers know only
+# 'Grafana chart', so update the server first
+CHART_LINK = 'Grafana: this chart by data size'
 # A short test has few points, so its link also shows what was before and after
 MARGIN = datetime.timedelta(seconds=15)
 # The last samples of the containers are on their way
@@ -74,7 +78,7 @@ class ptRunMetrics:
         """
         if not self.victoria:
             return
-        self._dashboards = {'Grafana': RUN_DASHBOARD, ENV_LINK: ENV_DASHBOARD}
+        self._dashboards = {RUN_LINK: RUN_DASHBOARD, ENV_LINK: ENV_DASHBOARD}
         self._dashboards.update(dashboards or {})
         self.victoria.send('perf_run', 1, {
             'suite': self._suite.suite_name, 'title': '%s (%s)' % (self._suite.job_title, self.run_id)}, self._now())
@@ -117,14 +121,19 @@ class ptRunMetrics:
         self.victoria.send('perf_step', int(begin.timestamp() * 1000), {'step': name, 'size': size}, begin)
         self._steps.append((name, size, begin, end))
 
-    def addTest(self, test, step, size, score=None):
+    def addTest(self, test, step, size, score=None, chart=True):
         """
         Sends the result of a test, and adds the links to the test. Call it before suite.addTest().
 
         step  - name of its step
         score - by default it is the average of the scores of the test, but they are rounded
+        chart - False if the X axis of the test is not the size of the data. Then the result is not sent, and the test
+                has no link to the chart, because the dashboard of a chart has the size as the X axis
         """
         if not self.victoria:
+            return
+        test.links[TEST_LINK] = self.link(RUN_DASHBOARD, test.begin - MARGIN, test.end + MARGIN)
+        if not chart:
             return
         if score is None:
             score = sum(test.scores) / len(test.scores)
@@ -134,7 +143,6 @@ class ptRunMetrics:
                   'size': size}
         self.victoria.trySend(''.join(self.victoria.line(metric, value, labels, test.end)
                                       for metric, value in (('perf_result', score), ('perf_errors', errors))))
-        test.links['Grafana'] = self.link(RUN_DASHBOARD, test.begin - MARGIN, test.end + MARGIN)
         test.links[CHART_LINK] = self.link(CHART_DASHBOARD, **{'var-chart': chart})
 
     def sendUsage(self):
