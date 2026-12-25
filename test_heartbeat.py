@@ -40,6 +40,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.endswith('/heartbeat'):
             self.server.heartbeats.append((self.path, data))
             self._answer(self.server.heartbeat_code, {})
+        elif self.path.endswith('/output'):
+            if self.server.output_code != 200:
+                self._answer(self.server.output_code, self.server.output_answer)
+                return
+            self.server.outputs.append((self.path, data))
+            self._answer(200, {'next': data['first'] + len(data['chunks']), **self.server.output_answer})
         else:
             self.server.uploads.append(data)
             self._answer(200, 'OK')
@@ -59,6 +65,7 @@ class HeartbeatTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.heartbeats, self.server.uploads, self.server.heartbeat_code = [], [], 200
         self.server.patches, self.server.patch_code, self.server.patch_delay = [], 200, 0
+        self.server.outputs, self.server.output_code, self.server.output_answer = [], 200, {}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -389,6 +396,95 @@ class HeartbeatTest(unittest.TestCase):
             time.sleep(1)
         """)
         self.assertEqual(self.patches(), [])
+
+    def printed(self, stream=None):
+        """What the server has got, in the order of the numbers of the chunks"""
+        chunks = {}
+        for _, data in self.server.outputs:
+            for number, chunk in enumerate(data['chunks'], data['first']):
+                chunks[number] = chunk
+        self.assertEqual(sorted(chunks), list(range(len(chunks))), "the numbers have gaps")
+        return ''.join(chunk['text'] for _, chunk in sorted(chunks.items()) if stream in (None, chunk['stream']))
+
+    def test_output(self):
+        code = self.run_suite("""
+            suite.start()
+            print('to stdout', flush=True)
+            print('to stderr', file=sys.stderr)
+            os.system('echo from a child; echo an error of a child >&2')
+            os.write(1, 'not through Python: \u00e4\\n'.encode())
+            suite.upload()
+        """)
+        self.assertEqual(code, 0, self.output)
+        self.assertEqual(self.printed('stdout'), 'to stdout\nfrom a child\nnot through Python: \u00e4\n')
+        self.assertIn('to stderr\nan error of a child\n', self.printed('stderr'))
+        self.assertEqual(self.server.outputs[0][0], self.server.heartbeats[0][0].replace('/heartbeat', '/output'))
+        # The suite prints as it did without the capture
+        for line in ('to stdout', 'to stderr', 'from a child', 'an error of a child', 'not through Python'):
+            self.assertIn(line, self.output)
+        self.check_end('COMPLETED')
+
+    def test_output_is_sent_while_the_suite_runs(self):
+        process = self.start("suite.start(); print('first', flush=True); time.sleep(30)")
+        deadline = time.monotonic() + 20
+        while not self.server.outputs and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.kill()
+        self.assertEqual(self.printed(), 'first\n')
+
+    def test_output_of_a_crashed_suite(self):
+        self.assertEqual(self.run_suite("suite.start(); print('before'); raise ValueError('boom')"), 1)
+        self.assertIn('before\n', self.printed('stdout'))
+        self.assertIn('ValueError: boom', self.printed('stderr'))
+        self.check_end('ABORTED', 'ValueError')
+
+    def test_output_after_the_end_of_the_job_is_not_caught(self):
+        code = self.run_suite("suite.start(); suite.upload(); suite.complete(); print('later', flush=True); os.system('echo child later')")
+        self.assertEqual(code, 0, self.output)
+        self.assertNotIn('later', self.printed())
+        self.assertIn('later\nchild later\n', self.output.replace('\r', ''))
+
+    def test_much_output(self):
+        code = self.run_suite("""
+            suite.start()
+            for number in range(20000):
+                print('line %06d %s' % (number, 'x' * 100))
+            suite.upload()
+        """)
+        self.assertEqual(code, 0, self.output[-2000:])
+        lines = self.printed('stdout').splitlines()
+        self.assertEqual((len(lines), lines[0][:11], lines[-1][:11]), (20000, 'line 000000', 'line 019999'))
+        self.assertGreater(len(self.server.outputs), 1)
+
+    def test_output_is_sent_again_after_an_error(self):
+        self.server.output_code = 500
+        process = self.start("suite.start(); print('first', flush=True); time.sleep(2); print('second'); suite.upload()")
+        time.sleep(1)
+        self.server.output_code = 200
+        self.output = process.communicate(timeout=30)[0]
+        self.assertEqual(self.printed('stdout'), 'first\nsecond\n')
+
+    def test_server_without_output(self):
+        self.server.output_code, self.server.output_answer = 404, 'Not found'
+        code = self.run_suite("suite.start(); print('first', flush=True); time.sleep(1); print('second'); suite.upload()")
+        self.assertEqual(code, 0, self.output)
+        self.assertIn('first\nsecond\n', self.output)
+        self.check_end('COMPLETED')
+
+    def test_full_output(self):
+        self.server.output_answer = {'full': True}
+        code = self.run_suite("suite.start(); print('first', flush=True); time.sleep(1); print('second'); suite.upload()")
+        self.assertEqual(code, 0, self.output)
+        self.assertEqual(self.printed(), 'first\n')
+        self.assertIn('first\nsecond\n', self.output)
+
+    def test_output_turned_off(self):
+        code = self.run_suite("""
+            suite = ptSuite(project_name='Test', job_title='My job', pt_server_url=sys.argv[1], live_output=False)
+            suite.start(); print('first'); suite.upload()
+        """)
+        self.assertEqual(code, 0, self.output)
+        self.assertEqual(self.server.outputs, [])
 
 
 if __name__ == '__main__':

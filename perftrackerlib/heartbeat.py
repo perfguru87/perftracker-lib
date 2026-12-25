@@ -5,6 +5,7 @@ Reports to the perftracker server that a job is running, its progress, and how i
 
 - a background thread sends a heartbeat every 5 seconds, even if there are no new results
 - the same thread sends new results, see live_results.py
+- and what the process prints to its stdout and stderr, see output.py
 - an unhandled exception ends the job as 'ABORTED'
 - Ctrl+C, SIGTERM and SIGHUP end the job as 'CANCELLED'. If the suite handles the signal and starts another test
   (ptTest.execute() or ptSuite.setCurrentTest()), then it goes on, and the signal is forgotten
@@ -34,6 +35,7 @@ import weakref
 import requests
 
 from .live_results import ptLiveResults
+from .output import ptOutput
 
 INTERVAL_SEC = 5
 # After a new result wait for more, a suite often adds several tests at once
@@ -42,6 +44,9 @@ RESULTS_DELAY_SEC = 0.5
 TIMEOUT_SEC = 4
 # Delays the exit of the suite if the server is down
 FINAL_TIMEOUT_SEC = 3
+# The requests with the output of the process in a row, the rest waits for the next turn
+OUTPUT_REQUESTS = 4
+FINAL_OUTPUT_REQUESTS = 40
 
 RUNNING = 'RUNNING'
 COMPLETED = 'COMPLETED'
@@ -106,6 +111,9 @@ class ptHeartbeat:
         self._stopped = threading.Event()
         self._new_results = threading.Event()
         self._status_changed = False
+        self._results_new = False
+        self._output_new = False
+        self.output = None  # ptOutput while the output of the process is caught
         self._finished = False
         self._warned = False
 
@@ -113,12 +121,24 @@ class ptHeartbeat:
         _install_hooks()
         _heartbeats.add(self)
         # In this thread, so the job exists when the suite goes on
-        self._send(self._suite(), RUNNING)
+        suite = self._suite()
+        self._send(suite, RUNNING)
         if not self._stopped.is_set():
+            if suite._live_output:
+                output = ptOutput()
+                output.on_output = self._wakeOutput
+                if output.start():
+                    self.output = output
             threading.Thread(target=self._work, name="pt-heartbeat", daemon=True).start()
 
     def wake(self):
         """The suite has new results"""
+        self._results_new = True
+        self._new_results.set()
+
+    def _wakeOutput(self):
+        """The process has printed something"""
+        self._output_new = True
         self._new_results.set()
 
     def wakeStatus(self):
@@ -142,6 +162,10 @@ class ptHeartbeat:
         self.wake()
         # What the suite has not uploaded, e.g. because of an exception
         self.results.send(suite, FINAL_TIMEOUT_SEC, wait=1)
+        if self.output:
+            # The process prints as before from here. The traceback of an exception is already printed
+            self.output.stop()
+            self._send_output(suite, FINAL_TIMEOUT_SEC, FINAL_OUTPUT_REQUESTS)
         if status is None:
             if _exit_reason:
                 status, message = _exit_reason
@@ -170,8 +194,14 @@ class ptHeartbeat:
                     del suite  # do not keep it alive
                     if self._stopped.is_set():
                         return
-                if not self._send_results():
-                    return
+                if self._output_new:
+                    self._output_new = False
+                    if not self._send_output():
+                        return
+                if self._results_new:
+                    self._results_new = False
+                    if not self._send_results():
+                        return
                 if time.monotonic() >= due:
                     break
             if self._stopped.is_set():
@@ -182,7 +212,7 @@ class ptHeartbeat:
             self._send(suite, RUNNING)
             del suite  # do not keep it alive until the next heartbeat
             # Also finds the tests that have changed without addTest()
-            if self._stopped.is_set() or not self._send_results():
+            if self._stopped.is_set() or not self._send_results() or not self._send_output():
                 return
 
     def _send_results(self):
@@ -193,6 +223,48 @@ class ptHeartbeat:
         if self.results.send(suite, TIMEOUT_SEC):
             self.wake()
         return True
+
+    def _send_output(self, suite=None, timeout=TIMEOUT_SEC, requests_max=OUTPUT_REQUESTS):
+        """Sends what the process has printed. Returns False if the suite is deleted"""
+        output = self.output
+        if output is None:
+            return True
+        suite = suite or self._suite()
+        if suite is None:
+            return False
+        try:
+            for _ in range(requests_max):
+                first, chunks = output.take()
+                if not chunks:
+                    return True
+                response = requests.post(suite._outputUrl(), json={'first': first, 'chunks': chunks}, timeout=timeout)
+                try:
+                    answer = response.json()
+                except ValueError:
+                    answer = None
+                if not isinstance(answer, dict):
+                    answer = {}
+                if response.status_code == HTTP_NOT_FOUND and 'message' not in answer:
+                    # Not "the job is not found": the server is older than this feature
+                    self._drop_output()
+                    return True
+                response.raise_for_status()
+                more = output.sent(int(answer.get('next', first + len(chunks))))
+                if answer.get('full'):
+                    self._drop_output()
+                    return True
+                if not more:
+                    return True
+            self._output_new = True  # the rest goes in the next turn, the heartbeats must not wait
+            self._new_results.set()
+        except Exception:
+            pass  # the chunks stay, and go with the next heartbeat. A warning here would be a part of the output
+        return True
+
+    def _drop_output(self):
+        output, self.output = self.output, None
+        if output:
+            output.stop()
 
     def _send(self, suite, status, message='', timeout=TIMEOUT_SEC):
         try:
