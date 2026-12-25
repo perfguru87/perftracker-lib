@@ -151,7 +151,7 @@ class GrowthTest(unittest.TestCase):
         self.assertLess(abs(datetime.datetime.now().timestamp() - rate2.begin.timestamp()), 60)
         name, size, begin, end = self.metrics.addStep.call_args_list[0][0]
         self.assertEqual((name, size, begin.timestamp(), end.timestamp()), ('write 1', 0, BEGIN, BEGIN + 5))
-        self.metrics.addTest.assert_any_call(rate, 'write 1', 0, score=12.345678, chart=True)  # not rounded
+        self.metrics.addTest.assert_any_call(rate, 'write 1', 0, score=12.345678)  # not rounded
 
     def test_datetime(self):
         moment = datetime.datetime.fromtimestamp(BEGIN, datetime.timezone.utc)
@@ -277,9 +277,10 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual([(test.tag, test.category, test.scores) for test in tests], [
             ('Search, 10 rows', '1 clients', [1]), ('Search, 10 rows', '8 clients', [8]),
             ('Search, 30 rows', '1 clients', [1]), ('Search, 30 rows', '8 clients', [8])])
-        # Only the tests with the size as the X axis have a chart in Grafana
-        charts = {call[0][0].tag: call[1]['chart'] for call in self.metrics.addTest.call_args_list}
-        self.assertEqual((charts['read'], charts['Search, 10 rows']), (True, False))
+        # Grafana gets the X value of such a test, and the size of the data as the name of its line
+        own = {(call[0][0].tag, call[0][0].category): call[1] for call in self.metrics.addTest.call_args_list}
+        self.assertEqual(own[('Search, 30 rows', '8 clients')], {'score': 8, 'x': '8 clients', 'line': '30 rows'})
+        self.assertEqual(own[('read', '30 rows')], {'score': 1})
         # The step is still in Grafana, with the real size of the data
         self.assertIn(('Search, 30 rows, 8 clients', 30), [call[0][:2] for call in self.metrics.addStep.call_args_list])
 

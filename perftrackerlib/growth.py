@@ -518,8 +518,9 @@ class ptGrowthSuite:
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1
             test.seq_num = rank * MAX_ROUNDS + self._points[rank]
-        # The chart of Grafana has the size of the data as the X axis, so it can't show a step with another one
-        self._metrics.addTest(test, step.name, size, score=result.score, chart=not step.x)
+        # A step with its own X value: the size of the data is a line of its chart, in PerfTracker and in Grafana
+        own = {'x': step.x, 'line': self._category(size)} if step.x else {}
+        self._metrics.addTest(test, step.name, size, score=result.score, **own)
         self.suite.addTest(test)
         return test
 
