@@ -106,7 +106,7 @@ class MetricsTest(unittest.TestCase):
         sampler.return_value.stop.assert_called_once_with()
         self.assertRegex(self.server.lines[0],
                          r'^perf_run{run="11111111",suite="my suite",title="My job \(11111111\)"} 1 \d+$')
-        self.assertEqual(list(self.suite.links), ['Grafana', 'Grafana: environment', 'Grafana: my product'])
+        self.assertEqual(list(self.suite.links), ['Grafana: whole run', 'Grafana: environment', 'Grafana: my product'])
         self.assertEqual(self.link(self.suite.links['Grafana: environment'])[0], '/d/perf-env')
         path, query = self.link(self.suite.links['Grafana: my product'])
         self.assertEqual((path, query['var-run']), ('/d/my-product', '11111111'))
@@ -138,10 +138,18 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(self.server.lines, [
             'perf_step{run="11111111",step="Search",size="1000"} %d %d' % (BEGIN_MS, BEGIN_MS),
             'perf_result%s 1234.56 %d' % (labels, END_MS), 'perf_errors%s 2 %d' % (labels, END_MS)])
-        self.assertEqual(self.link(test.links['Grafana']), ('/d/perf-run', {
+        self.assertEqual(self.link(test.links['Grafana: this test']), ('/d/perf-run', {
             'var-run': '11111111', 'from': str(BEGIN_MS - 15000), 'to': str(END_MS + 15000)}))
-        self.assertEqual(self.link(test.links['Grafana chart']), ('/d/perf-chart', {
+        self.assertEqual(self.link(test.links['Grafana: this chart by data size']), ('/d/perf-chart', {
             'var-run': '11111111', 'var-chart': 'Search, ms'}))
+
+    def test_test_with_another_x_axis(self):
+        """The dashboard of a chart has the size as the X axis, so such a test has no result and no link there."""
+        metrics = self.metrics()
+        test = ptTest('Search, 1000 rows', group='g', category='8 clients', metrics='ms', scores=[5], begin=BEGIN, end=END)
+        metrics.addTest(test, 'Search', 1000, chart=False)
+        self.assertEqual(self.server.lines, [])
+        self.assertEqual(list(test.links), ['Grafana: this test'])
 
     def test_usage(self):
         self.server.value = lambda query: '2' if 'container_cpu_user' in query and 'web' in query else None

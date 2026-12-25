@@ -16,7 +16,7 @@ from unittest import mock
 from perftrackerlib import growth
 from perftrackerlib.client import ptHost, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
-from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptStep, splitBatch
+from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptSizes, ptStep, splitBatch
 
 BEGIN = 1767323045.5  # 2026-01-02 03:04:05.5 UTC
 
@@ -151,7 +151,7 @@ class GrowthTest(unittest.TestCase):
         self.assertLess(abs(datetime.datetime.now().timestamp() - rate2.begin.timestamp()), 60)
         name, size, begin, end = self.metrics.addStep.call_args_list[0][0]
         self.assertEqual((name, size, begin.timestamp(), end.timestamp()), ('write 1', 0, BEGIN, BEGIN + 5))
-        self.metrics.addTest.assert_any_call(rate, 'write 1', 0, score=12.345678)  # not rounded
+        self.metrics.addTest.assert_any_call(rate, 'write 1', 0, score=12.345678, chart=True)  # not rounded
 
     def test_datetime(self):
         moment = datetime.datetime.fromtimestamp(BEGIN, datetime.timezone.utc)
@@ -240,6 +240,56 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(plan.call_args_list[0][0][1], ['0 rows', '5 rows'])
         with self.assertRaisesRegex(ValueError, 'never end'):
             self.suite().run([Write(self.log), Delete(10)])
+
+    def test_start(self):
+        """The data of an earlier run is there already."""
+        suite = self.suite('--target', '50')
+        suite.run([Write(self.log), Read()], start=30)
+        self.assertEqual([test.category for test in suite.suite.tests if test.tag == 'read'], ['40 rows', '50 rows'])
+        self.assertEqual([line for line in self.log if line.startswith('write')], ['write 30', 'write 40'])
+        self.assertEqual(self.metrics.addStep.call_args_list[0][0][:2], ('write 1', 30))
+        with self.assertRaisesRegex(ValueError, 'has 30 rows already'):
+            self.suite().run([Write(self.log)], start=30)
+
+    def test_another_x_axis(self):
+        """The X axis of a chart is the number of clients, and each size of the data is a line."""
+        class Clients(Read):
+            def __init__(self):
+                self.sizes = ptSizes(10, 25)
+
+            def steps(self, options, size):
+                if self.sizes.reached(size):
+                    tag = 'Search, %d rows' % size
+                    for clients in (1, 8):
+                        yield ptStep('%s, %d clients' % (tag, clients), functools.partial(self.measure, tag, clients),
+                                     [('Search by clients', tag)], x='%d clients' % clients)
+
+            def measure(self, tag, clients):
+                yield ptResult('Search by clients', tag, clients, 'ms')
+
+        suite = self.suite()
+        with mock.patch.object(suite.suite, 'planTests') as plan:
+            suite.run([Write(self.log), Read(), Clients()])
+        self.assertEqual(plan.call_args_list[-2:], [
+            mock.call('Search, 10 rows', ['1 clients', '8 clients'], group='Search by clients'),
+            mock.call('Search, 30 rows', ['1 clients', '8 clients'], group='Search by clients')])
+        tests = [test for test in suite.suite.tests if test.group == 'Search by clients']
+        self.assertEqual([(test.tag, test.category, test.scores) for test in tests], [
+            ('Search, 10 rows', '1 clients', [1]), ('Search, 10 rows', '8 clients', [8]),
+            ('Search, 30 rows', '1 clients', [1]), ('Search, 30 rows', '8 clients', [8])])
+        # Only the tests with the size as the X axis have a chart in Grafana
+        charts = {call[0][0].tag: call[1]['chart'] for call in self.metrics.addTest.call_args_list}
+        self.assertEqual((charts['read'], charts['Search, 10 rows']), (True, False))
+        # The step is still in Grafana, with the real size of the data
+        self.assertIn(('Search, 30 rows, 8 clients', 30), [call[0][:2] for call in self.metrics.addStep.call_args_list])
+
+    def test_sizes(self):
+        sizes = ptSizes(1000, 100, 5000)
+        self.assertEqual([sizes.reached(size) for size in (0, 100, 200, 2000, 3000, 9000, 9500)],
+                         [False, True, False, True, False, True, False])
+        # A batch that jumps over two of them gives one run
+        sizes = ptSizes(10, 20)
+        self.assertEqual([sizes.reached(size) for size in (0, 50, 100)], [False, True, False])
 
     def test_other_charts(self):
         class Wrong(Write):
