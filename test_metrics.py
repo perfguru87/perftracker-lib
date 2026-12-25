@@ -146,7 +146,8 @@ class MetricsTest(unittest.TestCase):
     def test_test_with_another_x_axis(self):
         """The dashboard of a chart has the size as the X axis, so such a test has no result and no link there."""
         metrics = self.metrics()
-        test = ptTest('Search, 1000 rows', group='g', category='8 clients', metrics='ms', scores=[5], begin=BEGIN, end=END)
+        test = ptTest('Search, 1000 rows', group='g', category='8 clients', metrics='ms', scores=[5], begin=BEGIN,
+                      end=END)
         metrics.addTest(test, 'Search', 1000, chart=False)
         self.assertEqual(self.server.lines, [])
         self.assertEqual(list(test.links), ['Grafana: this test'])
