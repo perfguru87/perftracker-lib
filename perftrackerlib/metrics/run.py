@@ -16,7 +16,8 @@ the perftracker server. Adds the links to these dashboards to the job and to its
     suite.upload()
 
 A step is one time of load. It can give several tests, for example a rate and a latency. The size is the X axis of the
-charts in Grafana, for example the size of the tested data.
+charts in Grafana, for example the size of the tested data. A test can have another X value, and each size is then a
+line of its chart: see addTest().
 """
 
 __author__ = "perfguru87@gmail.com"
@@ -25,6 +26,7 @@ __license__ = "MIT"
 
 import datetime
 import logging
+import re
 import time
 from urllib.parse import urlencode
 
@@ -42,12 +44,26 @@ ENV_LINK = 'Grafana: environment'
 RUN_LINK = 'Grafana: whole run'
 TEST_LINK = 'Grafana: this test'
 # The server shows a link of a test with this name as an icon of the chart. Older servers know only
-# 'Grafana chart', so update the server first
+# 'Grafana chart', so update the server first. The X axis is the size of the data, or the own X value of the tests
 CHART_LINK = 'Grafana: this chart by data size'
 # A short test has few points, so its link also shows what was before and after
 MARGIN = datetime.timedelta(seconds=15)
 # The last samples of the containers are on their way
 SAMPLES_DELAY_SEC = 3
+
+
+# A value of an X axis: the number, and the name of the axis
+X_RE = re.compile(r'^\s*(-?\d+(?:\.\d+)?)\s*(.*?)\s*$')
+
+
+def chartTitle(tag, line):
+    """The tag of a test without the name of its line: ('Search, 1000 rows in DB: rate', '1000 rows in DB') ->
+    'Search: rate'"""
+    if not line or line not in tag:
+        return tag
+    before, after = tag.split(line, 1)
+    title = before.rstrip(' ,;:-') + (after if after[:1] in ('', ':', ';') else ', ' + after.lstrip(' ,-'))
+    return title.strip(' ,;:-') or tag
 
 
 class ptRunMetrics:
@@ -121,26 +137,39 @@ class ptRunMetrics:
         self.victoria.send('perf_step', int(begin.timestamp() * 1000), {'step': name, 'size': size}, begin)
         self._steps.append((name, size, begin, end))
 
-    def addTest(self, test, step, size, score=None, chart=True):
+    def addTest(self, test, step, size, score=None, chart=True, x=None, line=''):
         """
         Sends the result of a test, and adds the links to the test. Call it before suite.addTest().
 
         step  - name of its step
         score - by default it is the average of the scores of the test, but they are rounded
-        chart - False if the X axis of the test is not the size of the data. Then the result is not sent, and the test
-                has no link to the chart, because the dashboard of a chart has the size as the X axis
+        chart - False if the test has no place on a chart of Grafana. Then the result is not sent, and the test has no
+                link to the chart
+        x     - the X value of the test, if the X axis of its chart is not the size of the data: 8 or '8 clients'.
+                The text after the number is the name of the X axis. A value without a number is like chart=False
+        line  - the name of the line of the chart that has this test: '1000 rows in DB'. By default a chart has one
+                line. The name is taken out of the name of the chart, if the tag of the test has it: the tests
+                'Search, 1000 rows in DB' and 'Search, 2000 rows in DB' are two lines of the chart 'Search'
+
+        The dashboard of a PerfTracker server up to 0.5.1 knows only the size of the data, so update the server
+        before you use x or line.
         """
         if not self.victoria:
             return
         test.links[TEST_LINK] = self.link(RUN_DASHBOARD, test.begin - MARGIN, test.end + MARGIN)
-        if not chart:
+        point = None if x is None else X_RE.match(str(x))
+        if not chart or (x is not None and not point):
             return
         if score is None:
             score = sum(test.scores) / len(test.scores)
         errors = len(test.errors) if isinstance(test.errors, list) else test.errors or 0
-        chart = '%s, %s' % (test.tag, test.metrics)
+        chart = '%s, %s' % (chartTitle(test.tag, line), test.metrics)
         labels = {'suite': self._suite.suite_name, 'group': test.group or '', 'chart': chart, 'step': step,
                   'size': size}
+        if point:
+            labels.update({'x': point.group(1), 'x_name': point.group(2) or 'X'})
+        if line:
+            labels['line'] = line
         self.victoria.trySend(''.join(self.victoria.line(metric, value, labels, test.end)
                                       for metric, value in (('perf_result', score), ('perf_errors', errors))))
         test.links[CHART_LINK] = self.link(CHART_DASHBOARD, **{'var-chart': chart})

@@ -17,6 +17,7 @@ import requests
 
 from perftrackerlib.client import ptSuite, ptTest, ptVM
 from perftrackerlib.metrics import run, usage
+from perftrackerlib.metrics.run import chartTitle
 from perftrackerlib.metrics.host import ptHostSampler
 from perftrackerlib.metrics.victoria import ptVictoriaMetrics
 
@@ -144,13 +145,35 @@ class MetricsTest(unittest.TestCase):
             'var-run': '11111111', 'var-chart': 'Search, ms'}))
 
     def test_test_with_another_x_axis(self):
-        """The dashboard of a chart has the size as the X axis, so such a test has no result and no link there."""
+        """The X axis is the number of clients, and the size of the data is a line of the chart."""
         metrics = self.metrics()
         test = ptTest('Search, 1000 rows', group='g', category='8 clients', metrics='ms', scores=[5], begin=BEGIN,
                       end=END)
-        metrics.addTest(test, 'Search', 1000, chart=False)
-        self.assertEqual(self.server.lines, [])
-        self.assertEqual(list(test.links), ['Grafana: this test'])
+        metrics.addTest(test, 'Search', 1000, x=test.category, line='1000 rows')
+        labels = ('{run="11111111",suite="my suite",group="g",chart="Search, ms",step="Search",size="1000",x="8",'
+                  'x_name="clients",line="1000 rows"}')
+        self.assertEqual(self.server.lines, ['perf_result%s 5.0 %d' % (labels, END_MS),
+                                             'perf_errors%s 0 %d' % (labels, END_MS)])
+        self.assertEqual(self.link(test.links['Grafana: this chart by data size'])[1]['var-chart'], 'Search, ms')
+
+    def test_test_without_a_chart(self):
+        """No result and no link to the chart: on request, and for an X value that is not a number."""
+        for more in ({'chart': False}, {'x': 'after the restart'}):
+            metrics = self.metrics()
+            test = ptTest('Search', group='g', category='c', metrics='ms', scores=[5], begin=BEGIN, end=END)
+            metrics.addTest(test, 'Search', 1000, **more)
+            self.assertEqual(self.server.lines, [])
+            self.assertEqual(list(test.links), ['Grafana: this test'])
+
+    def test_chart_title(self):
+        for tag, line, title in (
+                ('Search, 1000 rows in DB', '1000 rows in DB', 'Search'),
+                ('Warmup, clients: time of the connect, 400 tenants in DB', '400 tenants in DB',
+                 'Warmup, clients: time of the connect'),
+                ('Search, 1000 rows: rate', '1000 rows', 'Search: rate'),
+                ('Search, 1000 rows, rate', '1000 rows', 'Search, rate'),
+                ('1000 rows', '1000 rows', '1000 rows'), ('Search', '8 rows', 'Search'), ('Search', '', 'Search')):
+            self.assertEqual(chartTitle(tag, line), title)
 
     def test_usage(self):
         self.server.value = lambda query: '2' if 'container_cpu_user' in query and 'web' in query else None
