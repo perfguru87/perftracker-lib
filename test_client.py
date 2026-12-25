@@ -308,6 +308,49 @@ class ClientTest(unittest.TestCase):
         self.assertRegex(self.suite.links['Grafana metrics my-dashboard'], r'\?orgId=1&from=\d+&to=\d+$')
         self.assertRegex(self.suite.links['Grafana metrics'], r'^http://grafana.domain\?from=\d+&to=\d+$')
 
+    def _dashboard(self, content):
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as f:
+            f.write(content if isinstance(content, str) else json.dumps(content))
+        self.addCleanup(os.remove, f.name)
+        return f.name
+
+    def test_dashboard(self):
+        self.server.answer = 200, {'uid': 'my', 'changed': True, 'in_grafana': True, 'message': ''}
+        board = {'uid': 'my', 'title': 'Мой', 'panels': []}
+        self.assertEqual(self.suite.addDashboard(self._dashboard(board)), 'my')
+        self.assertEqual(self.suite.addDashboard(board), 'my')
+        for path, content_type, body in self.server.requests:
+            self.assertEqual((path, content_type), ('/api/v1.0/0/dashboard/', 'application/json'))
+            self.assertEqual(json.loads(body), {'dashboard': board})
+        self.assertEqual(json.loads(self.suite.toJson())['dashboards'], ['my'])
+
+    def test_dashboard_while_grafana_is_down(self):
+        """The server brings it to Grafana later, so the job has it"""
+        self.server.answer = 200, {'uid': 'my', 'changed': True, 'in_grafana': False, 'message': 'no answer'}
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertEqual(self.suite.addDashboard({'uid': 'my', 'title': 'My'}), 'my')
+        self.assertIn('no answer', logs.output[-1])
+        self.assertEqual(self.suite.dashboards, ['my'])
+
+    def test_dashboard_never_breaks_the_suite(self):
+        good = {'uid': 'my', 'title': 'My'}
+        for board in ('/nonexistent.json', self._dashboard('{'), self._dashboard([]), {}, {'uid': 'a b'}, {'uid': 5},
+                      dict(good, panels={1, 2}), None):
+            with self.assertLogs(level='WARNING'):
+                self.assertIsNone(self.suite.addDashboard(board), board)
+        self.assertEqual(self.server.requests, [])
+        answers = ((400, {'message': 'too large'}), 'too large'), ((404, {}), 'too old'), ((500, []), '500')
+        for answer, reason in answers:
+            self.server.answer = answer
+            with self.assertLogs(level='WARNING') as logs:
+                self.assertIsNone(self.suite.addDashboard(good))
+            self.assertIn(reason, logs.output[-1])
+        self.suite.pt_server.setUrl('http://127.0.0.1:1')
+        with self.assertLogs(level='WARNING'):
+            self.assertIsNone(self.suite.addDashboard(good))
+        self.assertNotIn('dashboards', json.loads(self.suite.toJson()))
+        self.assertIsNone(ptSuite(save_to_file=os.devnull, project_name='Test').addDashboard(good))
+
     def test_validation_with_optimization(self):
         code = "from perftrackerlib.client import ptTest\nptTest('t', status='DONE')"
         result = subprocess.run([sys.executable, '-O', '-c', code], stderr=subprocess.PIPE, text=True,

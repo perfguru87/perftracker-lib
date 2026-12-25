@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import bz2
 import random
+import re
 import time
 import citizenshell
 import ast
@@ -52,6 +53,10 @@ MAX_ARTIFACT_DESCRIPTION_LEN = 256
 # The server shows the logs of a test in the sidebar of its result, and stores them for this time
 LOG_KINDS = {'server': 'server_log', 'client': 'client_log'}
 LOG_TTL_DAYS = 90
+
+# The server refuses a job with another uid or with more dashboards
+DASHBOARD_UID_RE = re.compile(r'[A-Za-z0-9_-]{1,40}')
+MAX_DASHBOARDS = 20
 
 # (connect, read) timeouts in seconds: a server that doesn't answer must not hang the suite forever
 PT_SERVER_TIMEOUT_SEC = (10, 300)
@@ -772,6 +777,7 @@ class ptSuite:
         self.tests = []
         self._key2test = {}
         self.planned_tests = []  # from planTests()
+        self.dashboards = []  # the uids from addDashboard()
 
         self.pt_server = ptServer(pt_server_url)
         self._save_to_file = save_to_file
@@ -955,6 +961,54 @@ class ptSuite:
         url     - link url:  'http://grafana.localdomain/host1'
         """
         self.links[str(name)] = str(url)
+
+    def addDashboard(self, dashboard):
+        """
+        Sends a dashboard of Grafana to the server, which puts it into its Grafana, and links the job to it. So the
+        suite needs no address and no password of Grafana. Call it at every start, after handleOptions(): the server
+        does nothing if it has this version already.
+
+            suite.addDashboard("grafana/my-product.json")
+
+        dashboard - the JSON file of the dashboard, or its content as a dict. It must have an own "uid" and "title".
+                    The link has the variables of the job: var-run is the first 8 characters of its uuid, like the
+                    label `run` of ptRunMetrics
+
+        Returns the uid. A dashboard is not a reason to stop a test, so if something is wrong, then it logs a warning
+        and returns None. It needs a server since 0.5.2 or 1.0.0-alpha.3.
+        """
+        if self._save_to_file or not self.project_name:
+            return None
+        name = dashboard if isinstance(dashboard, (str, os.PathLike)) else 'of the suite'
+        try:
+            if not isinstance(dashboard, dict):
+                with open(dashboard, encoding='utf-8') as f:
+                    dashboard = json.load(f)
+            uid = dashboard.get('uid') if isinstance(dashboard, dict) else None
+            if not isinstance(uid, str) or not DASHBOARD_UID_RE.fullmatch(uid):
+                raise ValueError("it needs a 'uid': up to 40 letters, digits, '-' and '_'")
+            if uid not in self.dashboards and len(self.dashboards) >= MAX_DASHBOARDS:
+                raise ValueError("a job can have up to %d dashboards" % MAX_DASHBOARDS)
+            # The dashboards belong to all projects
+            response = self.pt_server.post('/0/dashboard/', json={'dashboard': dashboard})
+        except (OSError, ValueError, TypeError, ptRuntimeException) as e:
+            logging.warning("the dashboard %s is not in perftracker: %s" % (name, e))
+            return None
+        answer = response.json if isinstance(response.json, dict) else {}
+        if response.status_code != httplib.OK or 'uid' not in answer:
+            reason = "the server is too old" if response.status_code == httplib.NOT_FOUND else \
+                answer.get('message') or "status %d" % response.status_code
+            logging.warning("the dashboard %s is not in perftracker: %s" % (name, reason))
+            return None
+        if uid not in self.dashboards:
+            self.dashboards.append(uid)
+        if answer.get('message'):
+            # The server tries again later, so the job keeps the dashboard
+            logging.warning("the dashboard %s is in perftracker, but not in Grafana yet: %s", name, answer['message'])
+        else:
+            state = "updated" if answer.get('changed') else "already"
+            logging.info("the dashboard %s is %s in perftracker" % (name, state))
+        return uid
 
     def addGrafanaLink(self, grafana_url):
         """
