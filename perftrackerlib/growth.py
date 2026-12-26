@@ -288,7 +288,8 @@ class ptGrowthSuite:
                      the job shows this machine inside of the computer, because the tests can use only its CPUs and
                      memory
 
-        With profiles, the job also gets the containers with their limits, and the name of the profile in its title.
+        With profiles, the job also gets the profile, and the containers with their limits. The page of the job shows
+        both. A comparison names its jobs after the profile, if only the profile differs.
         Returns the node that has the containers: the virtual machine of Docker or the computer. Add other nodes to it,
         or set the `software` of its children
         """
@@ -297,12 +298,9 @@ class ptGrowthSuite:
         self.suite.product_ver = self.suite.product_ver or version
         settings = {}
         if self.profile:
-            # A comparison shows only the titles of its jobs, and the profile changes every result
-            title = '%s profile' % self.profile
-            if title not in self.suite.job_title:
-                self.suite.job_title += ', ' + title
+            self.suite.env_profile = {'name': self.profile.name, 'about': self.profile.about}
+            # Also for a server that does not know env_profile. The limits are in the nodes of the containers
             settings['profile'] = self.profile
-            settings.update(self.profile.containers)
         settings.update(params or {})
         settings['batch'] = self.options.batch
         if hasattr(self.options, 'workers'):

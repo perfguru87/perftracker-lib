@@ -662,6 +662,11 @@ def _localOs():
     return '%s, %s %s' % (name, platform.release(), platform.machine())
 
 
+# The virtual machines of Docker by the name that the machine has in `docker info`, the first match counts
+_DOCKER_VMS = (('colima', 'Colima'), ('docker-desktop', 'Docker Desktop'), ('orbstack', 'OrbStack'),
+               ('lima-rancher-desktop', 'Rancher Desktop'), ('lima-', 'Lima'))
+
+
 class ptVM(ptEnvNode):
     def __init__(self, name=None, virt_type=None, **kwargs):
         """
@@ -689,6 +694,9 @@ class ptVM(ptEnvNode):
             docker.addNode(ptVM('server', virt_type='Docker container', cpus=2, ram_gb=8))
 
         Without `nested` the machine is instead of the host: suite.addNode(ptVM.localDocker(host) or host)
+
+        The `software` of the machine is the program that runs it, with its version if it is known:
+        {'Colima': '0.10.3'}. The `version` is the OS inside of the machine
         """
         try:
             out = subprocess.run(['docker', 'info', '--format', '{{json .}}'], stdout=subprocess.PIPE,
@@ -704,6 +712,15 @@ class ptVM(ptEnvNode):
             'version': info.get('OperatingSystem'),
             'cpus': info.get('NCPU') or 0,
         }
+        program = next((title for name, title in _DOCKER_VMS if info['Name'].startswith(name)), None)
+        if program:
+            version, driver = cls._dockerProgram(program, info['Name'])
+            found['software'] = {program: version}
+            if driver and nested:  # without `nested`, the parameters are the settings of the run
+                found['params'] = 'driver=%s' % driver
+            if found['version'] == program and info.get('KernelVersion'):
+                # Some of them give their own name in place of the OS
+                found['version'] = 'Linux %s' % info['KernelVersion']
         if not nested:
             found['cpu_info'] = host.cpu_info
         if not kwargs.get('ram_gb'):
@@ -714,6 +731,33 @@ class ptVM(ptEnvNode):
         vm = cls(found.pop('name', None) or '%s on %s' % (info['Name'], host.name), **found)
         vm.hw_uuid = host.hw_uuid
         return vm
+
+    @staticmethod
+    def _dockerProgram(program, machine):
+        """(version, driver) of the program that runs the virtual machine of Docker, '' if they are not known. The
+        driver is the hypervisor, for example QEMU: the speed of the disk depends on it"""
+        def run(*command):
+            try:
+                out = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20).stdout
+                return out.decode('utf-8', 'replace')
+            except (OSError, subprocess.SubprocessError):
+                return ''
+
+        version, driver = '', ''
+        if program == 'Colima':
+            found = re.search(r'^colima version v?(\S+)', run('colima', 'version'), re.M)
+            version = found.group(1) if found else ''
+            try:
+                # The machine of the profile 'x' is 'colima-x'
+                status = json.loads(run('colima', 'status', '-p', machine[len('colima-'):] or 'default', '--json'))
+                driver = str(status.get('driver') or '')
+            except (AttributeError, ValueError):
+                pass
+        elif program == 'Docker Desktop':
+            name = run('docker', 'version', '--format', '{{.Server.Platform.Name}}')
+            found = re.search(r'^Docker Desktop v?(\d\S*)', name)
+            version = found.group(1) if found else ''
+        return version[:64], driver[:128]
 
 
 class ptComponent(ptEnvNode):
@@ -770,6 +814,9 @@ class ptSuite:
         self.end = end if end else datetime.datetime.now()
 
         self.env_nodes = []
+        # The limits that the tests ran with, for the page of the job: {'name': 'small', 'about': '2 vCPU and 8 GB'}.
+        # The `about` is optional. ptGrowthSuite.describe() sets it. An older server ignores it
+        self.env_profile = None
         self.links = links if links else {}
 
         self._id2node = {}
