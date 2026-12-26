@@ -348,6 +348,8 @@ sys.exit(suite.run([Insert(), Search()]))
 ```
 
 - **Start with data that is already there:** `suite.run(tests, start=500000)`. The first round has this size.
+- **A shorter or longer pause before one step:** `ptStep(..., pause=0.5)`. The other steps wait `--pause` seconds, 2 by default,
+  so that the tested system finishes its background work. A step after one that only reads can begin sooner.
 - **Another X axis than the size of the data,** for example the number of clients: give the steps `x="8 clients"`, and put
   the size into the tag, so that each size is a line of the chart. `ptSizes(1000, 100000).reached(size)` says at which
   sizes such a test runs. The chart of Grafana has the same X axis and the same lines, with a PerfTracker server

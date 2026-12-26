@@ -293,6 +293,18 @@ class GrowthTest(unittest.TestCase):
         sizes = ptSizes(10, 20)
         self.assertEqual([sizes.reached(size) for size in (0, 50, 100)], [False, True, False])
 
+    def test_pause(self):
+        """A step can have a pause of its own, also 0. The others have the one of the command line"""
+        class Pauses(Write):
+            def steps(self, options, size):
+                for name, pause in (('a', None), ('b', 0.5), ('c', 0)):
+                    yield ptStep(name, lambda name=name: [ptResult('g', name, 1, 'ms')], [('g', name)], pause=pause)
+
+        for args, default in (((), 2), (('--pause', '3'), 3)):
+            growth.time.sleep.reset_mock()
+            self.suite('--target', '10', *args).run([Pauses(self.log)])
+            self.assertEqual([call[0][0] for call in growth.time.sleep.call_args_list], [default, 0.5, 0])
+
     def test_other_charts(self):
         class Wrong(Write):
             def steps(self, options, size):

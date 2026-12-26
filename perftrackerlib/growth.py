@@ -58,7 +58,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from optparse import OptionParser
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from perftrackerlib.heartbeat import pausedSec
 from perftrackerlib.client import ptHost, ptSuite, ptTest, ptVM
@@ -130,6 +130,9 @@ class ptStep:
     # The X value of its results, if it is not the size of the data: '8 clients'. The steps of a chart must have
     # different values. The size of the data belongs to the tag then, so that each size is a line of the chart
     x: str = ""
+    # Seconds before this step, None for the option --pause. A step that only reads leaves no work behind, so the next one
+    # can begin sooner. Metrics that arrive every 5 seconds can't tell apart steps that are close to each other
+    pause: Optional[float] = None
 
 
 class ptSizes:
@@ -237,7 +240,8 @@ class ptGrowthSuite:
         add('--target', type=int, default=target, help="stop at this number of %s, default %%default" % unit)
         add('--time-limit', type=float, default=0,
             help="start no new round after this time (minutes), default: no limit")
-        add('--pause', type=float, default=2, help="pause before each step of a test (seconds), default %default")
+        add('--pause', type=float, default=2,
+            help="pause before each step of a test that has no pause of its own (seconds), default %default")
         add('--metrics-url', default=metrics_url,
             help="VictoriaMetrics of PerfTracker, empty to collect no metrics, default '%default'")
         add('--grafana-url', default=grafana_url, help="for the links in the job, default '%default'")
@@ -466,7 +470,7 @@ class ptGrowthSuite:
 
     def _runStep(self, step, size):
         # The tested system finishes its background work, and the steps are easy to tell apart in Grafana
-        time.sleep(self.options.pause)
+        time.sleep(self.options.pause if step.pause is None else step.pause)
         self._current = {'tag': step.name, 'group': step.charts[0][0] if step.charts else None,
                          'category': step.x or self._category(size), 'description': step.description}
         self._reportCurrent()
