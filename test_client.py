@@ -237,6 +237,37 @@ class ClientTest(unittest.TestCase):
         self.assertEqual((vm.name, vm.cpus, vm.ram_mb, vm.cpu_info, hasattr(vm, 'hw_uuid')),
                          ('colima', 8, 16384, None, False))
 
+    def test_docker_vm_program(self):
+        """Which program runs the machine, and with which hypervisor"""
+        def machine(answers, nested=True, **info):
+            def run(command, **kwargs):
+                if command[:2] == ['docker', 'info']:
+                    return subprocess.CompletedProcess([], 0, stdout=json.dumps(dict({'NCPU': 8}, **info)).encode())
+                if ' '.join(command) not in answers:
+                    raise FileNotFoundError(command[0])
+                return subprocess.CompletedProcess([], 0, stdout=answers[' '.join(command)].encode())
+            with mock.patch('subprocess.run', side_effect=lambda command, **kwargs: run(list(command), **kwargs)):
+                vm = ptVM.localDocker(ptHost('mac', hw_uuid='11111111-2222-11e8-85cb-8c85907924aa'), nested=nested)
+            return vm.software, vm.version, vm.params
+
+        colima = {'colima version': 'colima version 0.10.3\ngit commit: 00f\n',
+                  'colima status -p default --json': '{"driver": "QEMU"}',
+                  'colima status -p x --json': '{"driver": "vz"}'}
+        ubuntu = 'Ubuntu 24.04.4 LTS'
+        self.assertEqual(machine(colima, Name='colima', OperatingSystem=ubuntu),
+                         ({'Colima': '0.10.3'}, ubuntu, 'driver=QEMU'))
+        self.assertEqual(machine(colima, Name='colima-x', OperatingSystem=ubuntu)[2], 'driver=vz')
+        self.assertEqual(machine(colima, nested=False, Name='colima', OperatingSystem=ubuntu)[2], None)
+        self.assertEqual(machine({}, Name='colima', OperatingSystem=ubuntu), ({'Colima': ''}, ubuntu, None))
+        self.assertEqual(machine({'colima version': 'x', 'colima status -p default --json': '[]'}, Name='colima'),
+                         ({'Colima': ''}, None, None))
+        # Its own name is not an OS
+        desktop = {'docker version --format {{.Server.Platform.Name}}': 'Docker Desktop 4.37.1 (178610)\n'}
+        self.assertEqual(machine(desktop, Name='docker-desktop', OperatingSystem='Docker Desktop',
+                                 KernelVersion='6.10.14-linuxkit'),
+                         ({'Docker Desktop': '4.37.1'}, 'Linux 6.10.14-linuxkit', None))
+        self.assertEqual(machine({}, Name='build-vm', OperatingSystem=ubuntu), ({}, ubuntu, None))
+
     def test_docker_without_a_vm(self):
         for info in ({'Name': platform.node(), 'NCPU': 8}, {'Name': '', 'ServerErrors': ['no daemon']}, b''):
             self.assertIsNone(self.local_docker(info))

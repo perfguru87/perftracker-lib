@@ -139,6 +139,9 @@ database = docker.addNode(ptVM("my_suite_database", virt_type="Docker container"
                                software={"PostgreSQL": "18.7"}))
 ```
 
+The machine has the OS inside of it, and the program that runs it as its `software`, for example Colima 0.10.3. So the page
+of the job shows `Colima 0.10.3, Ubuntu 24.04.4 LTS`.
+
 `software` is what is installed on a node, with the versions. A file can belong to a node, for example the configuration
 of its database. The server offers to download it next to the node:
 
@@ -315,7 +318,8 @@ See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that t
 ### Give the containers the same limits in every run
 
 `ptProfiles` is a list of profiles, each one has the limits of the CPU, memory and disk for any set of containers. With it,
-`ptGrowthSuite` has the option `--profile`, and the job shows the profile and the limits:
+`ptGrowthSuite` has the option `--profile`, and the job shows the profile and the limits. Any other suite can set the profile of
+its job itself: `suite.env_profile = {"name": "small", "about": "2 vCPU and 8 GB"}`. PerfTracker shows it from 1.0.0-alpha.4.
 
 ```
 profiles = ptProfiles({

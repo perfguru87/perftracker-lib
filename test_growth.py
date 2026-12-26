@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import functools
 import io
+import json
 import logging
 import os
 import subprocess
@@ -370,16 +371,18 @@ class GrowthTest(unittest.TestCase):
             self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v1'))
 
     def test_profiles(self):
-        profiles = ptProfiles({'profiles': {'small': {'db': {'cpus': 1}}, 'large': {'db': {'cpus': 4}}}})
+        profiles = ptProfiles({'profiles': {'small': {'db': {'cpus': 1}},
+                                            'large': {'about': 'a large one', 'db': {'cpus': 4}}}})
         self.assertEqual(self.suite(profiles=profiles).profile.name, 'small')
         self.assertIsNone(self.suite().profile)
         self.assertIn('invalid choice', self.error('--profile', 'medium', profiles=profiles))
         suite = self.suite('--profile', 'large', profiles=profiles, container_names='perf_%s')
         suite.suite.registerHost = mock.Mock()
         node = suite.describe('product', params={'storage': 'x'})
-        self.assertEqual(suite.suite.job_title, 'my suite, large profile')
-        self.assertTrue(node.params.startswith('profile=large, db=4 CPU, unlim GB RAM'), node.params)
-        self.assertTrue(node.params.endswith('storage=x, batch=10'), node.params)
+        # The profile is a field of the job, and not a part of its title. The limits are only in the nodes
+        self.assertEqual(suite.suite.job_title, 'my suite')
+        self.assertEqual(json.loads(suite.suite.toJson())['env_profile'], {'name': 'large', 'about': 'a large one'})
+        self.assertEqual(node.params, 'profile=large, storage=x, batch=10')
         self.assertEqual([(child.name, child.cpus) for child in node.children], [('perf_db', 4)])
         self.assertIn('Profiles (--profile):', suite.parser.format_help())
 
@@ -388,6 +391,7 @@ class GrowthTest(unittest.TestCase):
         suite.suite.registerHost = mock.Mock()
         suite.describe('product', 'v1')
         self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v2'))
+        self.assertNotIn('env_profile', json.loads(suite.suite.toJson()))  # no profiles
 
     # Functions
 
