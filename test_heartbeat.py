@@ -39,7 +39,8 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path.endswith('/heartbeat'):
             self.server.heartbeats.append((self.path, data))
-            stop = self.server.stop if len(self.server.heartbeats) > 1 else None
+            is_asked = len(self.server.heartbeats) > 1 and self.server.stop_title in (None, data['title'])
+            stop = self.server.stop if is_asked else None
             self._answer(self.server.heartbeat_code, {'stop': stop} if stop else {})
         elif self.path.endswith('/lock'):
             self.server.locks.append((self.path, data))
@@ -81,7 +82,7 @@ class HeartbeatTest(unittest.TestCase):
         self.server.patches, self.server.patch_code, self.server.patch_delay = [], 200, 0
         self.server.outputs, self.server.output_code, self.server.output_answer = [], 200, {}
         self.server.locks, self.server.unlocks, self.server.lock_answers = [], [], []
-        self.server.stop = None
+        self.server.stop = self.server.stop_title = None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -707,10 +708,77 @@ class HeartbeatTest(unittest.TestCase):
 
     def test_stop_while_the_suite_waits_for_a_lock(self):
         self.server.lock_answers = [self.HELD]
-        code, _ = self.stop_in_perftracker("suite.start(); print('started')")
+        code, _ = self.stop_in_perftracker("suite.start(); print('no', 'lock')")
         self.assertEqual(code, -signal.SIGINT, self.output)
-        self.assertNotIn('started', self.output)
+        # Not the text in the code: the traceback of Python 3.13 and newer shows the code
+        self.assertNotIn('no lock', self.output)
         self.assertEqual(self.server.heartbeats[-1][1]['status'], 'CANCELLED')
+
+    def ends(self):
+        """{the title of a job: its final status and message}"""
+        return {r['title']: (r['status'], r['status_msg']) for r in self.reports() if r['status'] != 'RUNNING'}
+
+    def test_stop_sends_the_last_results(self):
+        self.stop_in_perftracker("""
+            suite.start()
+            try:
+                time.sleep(25)
+            finally:
+                suite.addTest(ptTest('partial', scores=[5]))
+        """)
+        self.check_stopped()
+        self.assertEqual(self.patches(), [[('partial', [5])]])
+
+    def test_stop_ends_all_suites_of_the_process(self):
+        self.server.stop_title = 'My job'
+        code, _ = self.stop_in_perftracker("""
+            other = ptSuite(project_name='Test', job_title='Other', suite_ver='1', pt_server_url=sys.argv[1], lock=None)
+            other.start()
+            suite.start()
+            time.sleep(25)
+        """)
+        self.assertEqual(code, -signal.SIGINT, self.output)
+        self.assertEqual(self.ends(), dict.fromkeys(['My job', 'Other'],
+                                                    ('CANCELLED', 'Stopped by admin in PerfTracker')))
+
+    def test_stop_ends_a_suite_that_the_suite_runs(self):
+        self.server.stop_title = 'My job'
+        code, seconds = self.stop_in_perftracker("""
+            import subprocess
+            suite.start()
+            subprocess.run([sys.executable, '-c', """ + repr(HEADER.replace('My job', 'Nested') + """
+suite.start()
+try:
+    time.sleep(25)
+finally:
+    print('nested', 'cleaned up')
+""") + """, sys.argv[1]])
+        """)
+        self.assertEqual(code, -signal.SIGINT, self.output)
+        self.assertLess(seconds, 15)
+        self.assertIn('nested cleaned up', self.output)
+        self.assertEqual({title: status for title, (status, _) in self.ends().items()},
+                         {'My job': 'CANCELLED', 'Nested': 'CANCELLED'}, self.output)
+
+    def test_stop_of_a_suite_with_threads(self):
+        # KeyboardInterrupt ends only the main thread, and Python waits for the other ones at the exit
+        code, seconds = self.stop_in_perftracker("""
+            import threading
+            suite.start()
+            threading.Thread(target=time.sleep, args=(25,)).start()
+            time.sleep(25)
+        """)
+        self.assertEqual(code, 130, self.output)
+        self.assertLess(seconds, 15)
+        self.check_stopped()
+
+    def test_other_answers_do_not_stop(self):
+        for answer in (None, False, {}, '', 0):
+            with self.subTest(answer=answer):
+                self.server.heartbeats.clear()
+                self.server.stop = answer
+                self.assertEqual(self.run_suite("suite.start(); time.sleep(0.7); suite.upload()"), 0, self.output)
+                self.check_end('COMPLETED')
 
     def test_process_goes_on_after_the_end_of_the_stopped_job(self):
         code, _ = self.stop_in_perftracker("""
