@@ -154,6 +154,34 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual((name, size, begin.timestamp(), end.timestamp()), ('write 1', 0, BEGIN, BEGIN + 5))
         self.metrics.addTest.assert_any_call(rate, 'write 1', 0, score=12.345678)  # not rounded
 
+    def test_expected_growth(self):
+        def sent(step, result):
+            class Test(Read):
+                def steps(self, options, size):
+                    yield ptStep('read', self.measure, [('Read', 'read')], **step)
+
+                def measure(self):
+                    yield ptResult('Read', 'read', 1, 'ms', **result)
+
+            suite = self.suite('--target', '10')
+            suite.run([Write(self.log), Test()])
+            return [t.expected for t in suite.suite.tests if t.tag == 'read'][0]
+
+        self.assertIsNone(sent({}, {}))
+        self.assertIsNone(sent({'threshold': 5}, {}))
+        self.assertEqual(sent({'expected': 'flat'}, {}), {'growth': 'flat'})
+        self.assertEqual(sent({'expected': 'flat', 'threshold': 5}, {}), {'growth': 'flat', 'threshold': 5})
+        self.assertEqual(sent({'expected': 'flat', 'threshold': 5}, {'threshold': 7}),
+                         {'growth': 'flat', 'threshold': 7})
+        self.assertEqual(sent({'threshold': 5}, {'expected': 'flat'}), {'growth': 'flat', 'threshold': 5})
+        # 5% is for the flat results of the step
+        self.assertEqual(sent({'expected': 'flat', 'threshold': 5}, {'expected': 'below-10'}), {'growth': 'below-10'})
+        # A mistake stops the suite before its first test
+        self.log.clear()
+        with self.assertRaisesRegex(AssertionError, 'expected must be'):
+            sent({'expected': 'linear'}, {})
+        self.assertEqual(self.log, [])
+
     def test_datetime(self):
         moment = datetime.datetime.fromtimestamp(BEGIN, datetime.timezone.utc)
         self.assertEqual(ptGrowthSuite._datetime(moment), ptGrowthSuite._datetime(BEGIN))

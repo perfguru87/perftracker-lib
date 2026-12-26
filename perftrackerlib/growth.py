@@ -61,7 +61,7 @@ from optparse import OptionParser
 from typing import Any, Callable, Optional
 
 from perftrackerlib.heartbeat import pausedSec
-from perftrackerlib.client import ptHost, ptSuite, ptTest, ptVM
+from perftrackerlib.client import expectedGrowth, ptHost, ptSuite, ptTest, ptVM
 from perftrackerlib.metrics.run import ptRunMetrics
 
 
@@ -111,6 +111,10 @@ class ptResult:
     # What the test does, and the command that made the load
     description: str = ""
     cmdline: str = ""
+    # How the values of the chart should change when the data grows: 'flat', 'linear-growing', 'linear-stick', 'zero',
+    # 'below-100', 'above-100', and how far from it a point can be, in %. See ptTest. By default they are from ptStep
+    expected: Optional[str] = None
+    threshold: Optional[float] = None
 
 
 @dataclass
@@ -133,6 +137,17 @@ class ptStep:
     # Seconds before this step, None for the option --pause. After a step that leaves no work behind, the next one can
     # begin sooner. Metrics that arrive every 5 seconds can't tell apart steps that are close to each other
     pause: Optional[float] = None
+    # The expected growth of its results that have none of their own, see ptResult. A threshold alone is for all of them
+    expected: Optional[str] = None
+    threshold: Optional[float] = None
+
+    def growthOf(self, result):
+        """(expected, threshold) of a result of this step"""
+        expected = self.expected if result.expected is None else result.expected
+        if result.threshold is not None or expected is None:
+            return expected, result.threshold
+        # If the step has a growth too, then its threshold is only for this growth
+        return expected, self.threshold if self.expected in (None, expected) else None
 
 
 class ptSizes:
@@ -437,6 +452,8 @@ class ptGrowthSuite:
             steps = []
             for test in tests:
                 for step in test.steps(self.options, size):
+                    if step.expected is not None:  # a mistake must stop the suite here, and not after hours
+                        expectedGrowth(step.expected, step.threshold)
                     steps.append((test, size, step))
                     for chart in step.charts:
                         categories.setdefault(tuple(chart), []).append(step.x or self._category(size))
@@ -510,6 +527,7 @@ class ptGrowthSuite:
 
     def _addResult(self, step, result, size, begin, end):
         self.failed += bool(result.errors)
+        expected, threshold = step.growthOf(result)
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
                                                  " ERRORS: %s" % result.errors if result.errors else ""))
         test = ptTest(
@@ -517,7 +535,7 @@ class ptGrowthSuite:
             scores=[result.score], less_better=result.less_better, errors=result.errors, loops=int(result.loops),
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
-            description=result.description, cmdline=result.cmdline)
+            description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold)
         rank = self._ranks.get((result.group, result.tag))
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1

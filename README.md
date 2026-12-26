@@ -355,7 +355,38 @@ sys.exit(suite.run([Insert(), Search()]))
   sizes such a test runs. The chart of Grafana has the same X axis and the same lines, with a PerfTracker server
   newer than 0.5.1. Without the growth model, give them to `metrics.addTest(test, step, size, x="8 clients", line="1000 rows")`.
 
+- **Say how the values should grow:** `ptStep(..., expected="flat")`. PerfTracker then finds the bad charts itself, see below.
+
 See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
+
+### Say how the values should grow, to find bad charts
+
+A test can say which shape its chart should have. The page of the job then shows the allowed zone on the chart, marks the
+points out of it, and lists such charts under the filter `Problems`:
+
+```
+suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metrics="ms", expected="flat", threshold=10))
+```
+
+| `expected` | The values of the chart | `threshold` by default |
+|------------|-------------------------|------------------------|
+| `flat` | Stay the same, for example with a fixed load | 20% |
+| `linear-growing` | Follow a line, `Y = k * X + c` where `k` is not negative | 20% |
+| `linear-stick` | Are flat in the beginning, then grow linearly, for example the latency when the load grows | 20% |
+| `zero` | Are exactly 0, for example the failures | None, it is always exact |
+| `below-100` | Are 100 or less. The number can be any | 0% |
+| `above-100` | Are 100 or more. The number can be any | 0% |
+
+- The server finds the level and the slope from the points, there is no need to know them. It uses medians, so some bad points
+  do not move the zone.
+- `threshold` is how far from the expected value a point can be, in percents of this value.
+- Both sides count. A point of a flat chart that is much better than the other ones is also a problem.
+- In a growth suite, `ptStep(..., expected="flat", threshold=10)` is for all results of the step, and
+  `ptResult(..., expected="zero")` is for one of them. `ptStep(..., threshold=10)` alone changes only the threshold.
+- The type of a chart is a decision about the tested system, so leave it out if you don't know what to expect.
+- All tests of one line of a chart need the same values. The server uses the ones of the latest test.
+- It does not change the status and the errors of the tests, and the exit code of the suite.
+- An old server ignores it.
 
 ### Give the containers the same limits in every run
 

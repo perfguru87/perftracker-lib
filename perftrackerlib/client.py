@@ -352,13 +352,40 @@ class ptArtifact:
         return resp
 
 
+# The default thresholds are in the server: 20% for the shapes, 0% for the limits
+_GROWTH_RE = re.compile(r'flat|linear-growing|linear-stick|zero|(below|above)-(-?\d+(\.\d+)?)')
+MAX_THRESHOLD = 1000
+
+
+def expectedGrowth(growth, threshold=None):
+    """
+    Checks how the values of a chart are expected to change, and returns it as the server needs it. See ptTest
+
+        expectedGrowth('flat', 10)   # {'growth': 'flat', 'threshold': 10}
+
+    Returns None if nothing is expected. Raises AssertionError if there is no such growth
+    """
+    if growth is None:
+        _check(threshold is None, "a threshold needs the expected growth, for example expected='flat'")
+        return None
+    _check(isinstance(growth, str) and _GROWTH_RE.fullmatch(growth),
+           "expected must be flat, linear-growing, linear-stick, zero, below-X or above-X, where X is a number: %r" %
+           (growth,))
+    if threshold is None:
+        return {'growth': growth}
+    _check(isinstance(threshold, (int, float)) and not isinstance(threshold, bool) and 0 <= threshold <= MAX_THRESHOLD,
+           "threshold must be a number of percents from 0 to %d: %r" % (MAX_THRESHOLD, threshold))
+    return {'growth': growth, 'threshold': threshold}
+
+
 class ptTest:
     _cut_texts = ('cmdline', 'description')  # ptJsonEncoder cuts them to MAX_TEXT_LEN
 
     def __init__(self, tag=None, uuid1=None, group=None, binary=None, cmdline=None, description=None,
                  loops=None, scores=None, deviations=None, category=None, metrics="loops/sec",
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
-                 begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True):
+                 begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
+                 threshold=None):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -382,6 +409,18 @@ class ptTest:
         end         - time when the test ended in datetime.datetime format
         duration_sec - test duration (sec)
         status      - test status: PASS, FAIL, SKIPPED, INPROGRESS, NOTSTARTED
+        expected    - how the values of the chart of this test should change along the X axis:
+                      'flat'           - they stay the same
+                      'linear-growing' - they follow the line Y = k * X + c, where k is not negative
+                      'linear-stick'   - they are flat in the beginning, then grow linearly
+                      'zero'           - all of them are exactly 0
+                      'below-100'      - all of them are 100 or less, the number can be any
+                      'above-100'      - all of them are 100 or more
+                      The server finds the level and the slope itself. The page of the job shows the allowed zone on the
+                      chart, marks the points out of it, and has the filter "Problems" for such charts. All the tests
+                      of a chart need the same value, a server that does not know it ignores it
+        threshold   - how far from the expected value a point can be, in %. By default 20 for the first three, and 0
+                      for a limit. 'zero' has no threshold
 
         seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
         in the order of the numbers of their first tests. To choose another order, set it before addTest()
@@ -408,6 +447,7 @@ class ptTest:
         self.end = end if end else datetime.datetime.now()
         self.duration_sec = int(duration_sec)
         self.status = status
+        self.expected = expectedGrowth(expected, threshold)
 
         self._auto_end = end
         self._auto_begin = begin

@@ -18,7 +18,7 @@ import json
 bindir, basename = os.path.split(sys.argv[0])
 sys.path.insert(0, os.path.join(bindir, ".."))
 
-from perftrackerlib.client import ptSuite, ptHost, ptVM, ptComponent, ptProduct, ptTest
+from perftrackerlib.client import expectedGrowth, ptSuite, ptHost, ptVM, ptComponent, ptProduct, ptTest
 from perftrackerlib.helpers.textparser import ptParser
 
 from perftrackerlib import perftrackerlib_require_version
@@ -61,7 +61,9 @@ def parse_test(json_data):
                    warnings=int(d.get('warnings', 0)),
                    group=d.get('group', ''),
                    category=d.get('category', ''),
-                   description=d.get('description', ''))
+                   description=d.get('description', ''),
+                   expected=d.get('expected'),
+                   threshold=float(d['threshold']) if d.get('threshold', None) is not None else None)
     except TypeError as e:
         logging.error("can't parse: %s" % (str(d)))
         raise
@@ -129,6 +131,7 @@ def parse_text(suite, text):
     for line in text.split("\n"):
         test = ptTest("")
 
+        growth = {'expected': None, 'threshold': None}
         for kv in line.split(";"):
             m = r.match(kv.strip())
             if not m:
@@ -151,12 +154,15 @@ def parse_text(suite, text):
                     test.__dict__[tag] = val
                 elif tag in ('less_better', ):
                     test.__dict__[tag] = _bool(val)
+                elif tag in growth:
+                    growth[tag] = float(val) if tag == 'threshold' else val.strip()
             except ValueError as e:
                 logging.error("error in line: %s" % line)
                 logging.error(str(e))
                 suite.abort("can't parse the results")
                 sys.exit(-1)
 
+        test.expected = expectedGrowth(growth['expected'], growth['threshold'])
         if validate_test(test, line):
             suite.addTest(test)
 
@@ -198,6 +204,7 @@ def main():
 
     optional fields:
       duration_sec: $FLOAT; metrics: $STR; loops: $INT; cmdline: $STR; less_better: true; errors: $INT; warnings: $INT; group: $STR; category: $STR;
+      expected: flat|linear-growing|linear-stick|zero|below-$FLOAT|above-$FLOAT; threshold: $FLOAT;
 
   2. JSON format (-j)
 
@@ -216,7 +223,9 @@ def main():
         "errors":      int,
         "warnings":    int,
         "group":       "string",
-        "category":    "string"
+        "category":    "string",
+        "expected":    "flat",
+        "threshold":   float
       },
       {
         ...

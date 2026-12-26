@@ -47,7 +47,9 @@ class Search:
     def steps(self, options, size):
         for title, where in (("by id", "id = 100"), ("by a part of the name", "name LIKE '%99%'")):
             tag = "Search %s" % title
-            yield ptStep(tag, functools.partial(self.measure, tag, where), charts=[("Search", tag)])
+            # The index makes the first one independent of the size, the other one reads more and more rows
+            yield ptStep(tag, functools.partial(self.measure, tag, where), charts=[("Search", tag)],
+                         expected="flat" if "id =" in where else "linear-growing")
 
     def measure(self, tag, where):
         query = "SELECT count(*) FROM goods WHERE %s" % where
