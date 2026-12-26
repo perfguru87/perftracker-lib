@@ -15,6 +15,7 @@ import json
 import datetime
 import uuid
 import inspect
+import itertools
 import logging
 import shlex
 import shutil
@@ -32,6 +33,7 @@ from optparse import OptionParser, OptionGroup
 
 from perftrackerlib import heartbeat as pt_heartbeat
 from perftrackerlib import lock as pt_lock
+from perftrackerlib.redact import ptRedact
 from perftrackerlib.helpers.tee import Tee
 from perftrackerlib.helpers.decorators import cached_property
 from perftrackerlib.helpers.ptshell import ptShell, ptShellFromFile
@@ -244,6 +246,7 @@ class ptArtifact:
         self.kind = kind
         self.linked_uuids = set([str(u) for u in linked_uuids]) if linked_uuids else set()
         self.unlinked_uuids = set()
+        self._redact = None  # ptRedact: the suite sets it, then the paths of this computer are hidden in a text file
 
         self._pt_server = pt_server
         self._url_list = "/0/artifact/"
@@ -304,14 +307,19 @@ class ptArtifact:
         if not self.filename:
             self.filename = os.path.basename(filepath)
 
+        redact = self._redact if self._redact and ptRedact.isText(self.mime, self.filename) else None
         with open(filepath, 'rb') as f:
+            parts = iter(lambda: f.read(2 ** 20), b'')
+            if redact:
+                stream = redact.stream(binary=True)
+                parts = itertools.chain((stream.feed(part) for part in parts), (stream.flush() for _ in (0,)))
             if self.compression:
                 # In parts: a large file is not in the memory together with its compressed copy
                 compressor = bz2.BZ2Compressor()
-                parts = [compressor.compress(part) for part in iter(lambda: f.read(2 ** 20), b'')]
+                parts = [compressor.compress(part) for part in parts]
                 data = b''.join(parts + [compressor.flush()])
             else:
-                data = f.read()
+                data = b''.join(parts)
 
         files = {'file': data}
 
@@ -833,9 +841,10 @@ class ptSuite:
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
                  pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True,
-                 live_output=True, lock=pt_lock.HOST):
+                 live_output=True, lock=pt_lock.HOST, redact_paths=True):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
+        redact_paths - hide the full paths of this computer in what goes to the server, see `redact` and redact.py
         lock       - what only one job at a time can use: 'host' (this computer, the default), 'suite' (this suite, on
                      any computers), or None. start() takes the lock and waits while another job has it. It needs the
                      heartbeat. A suite can also change `self.lock` before start(), and the user has --pt-lock
@@ -850,6 +859,7 @@ class ptSuite:
         """
 
         self._seq_num = 0
+        self._redact = ptRedact.local() if redact_paths else None
         self.job_title = job_title
         self.cmdline = cmdline if cmdline else " ".join(map(shlex.quote, sys.argv))
         self.project_name = project_name
@@ -1103,9 +1113,24 @@ class ptSuite:
         # them
         return self._live_results and (self.append or self._uploaded or self.uuid == self._new_uuid)
 
-    @staticmethod
-    def _encodeTest(test):
-        return json.dumps(test, cls=ptJsonEncoder)
+    def _encodeTest(self, test):
+        return self._clean(json.dumps(test, cls=ptJsonEncoder))
+
+    @property
+    def redact(self):
+        """
+        The ptRedact that hides the full paths of this computer in everything that goes to the server or to the file of
+        --pt-to-file. More paths: suite.redact.add('/mnt/data/john', 'data'). None if the paths are sent as they are
+        """
+        return self._redact
+
+    @redact.setter
+    def redact(self, redact):
+        self._redact = redact
+
+    def _clean(self, value):
+        """The text, or the dicts and lists with texts, without the full paths of this computer"""
+        return self._redact.data(value) if self._redact else value
 
     def _outputUrl(self):
         """Where ptHeartbeat sends the output of this process"""
@@ -1115,7 +1140,7 @@ class ptSuite:
         """Returns the url and the json for ptHeartbeat"""
         done, total, eta_sec = self._getProgress()
         begin = self.begin if self.begin.tzinfo else self.begin.astimezone()
-        return "%s/%d/job/%s/heartbeat" % (self.pt_server.api_url, self.project_id, self.uuid), {
+        return "%s/%d/job/%s/heartbeat" % (self.pt_server.api_url, self.project_id, self.uuid), self._clean({
             'title': self.job_title,
             'cmdline': self.cmdline,
             'suite_name': self.suite_name,
@@ -1130,7 +1155,7 @@ class ptSuite:
             'can_stop': True,  # see ptHeartbeat: the answer can tell to stop the job, or to pause it
             'can_pause': True,
             **({'volume': self.volume} if self.volume else {}),
-        }
+        })
 
     def addNode(self, node):
         assert isinstance(node, ptEnvNode)
@@ -1234,7 +1259,9 @@ class ptSuite:
             self._heartbeat.wake()
 
     def addArtifact(self, uuid1=None):
-        return ptArtifact(pt_server=self.pt_server, uuid1=uuid1)
+        artifact = ptArtifact(pt_server=self.pt_server, uuid1=uuid1)
+        artifact._redact = self._redact
+        return artifact
 
     def attachFile(self, filepath, description='', filename=None, mime=None, inline=True, ttl_days=180, node=None,
                    tests=None, kind=None):
@@ -1260,7 +1287,7 @@ class ptSuite:
         owner = owners[0]
         artifact = self._attached.get((owner, filename)) or self.addArtifact()
         artifact.filename = filename
-        artifact.description = description[:MAX_ARTIFACT_DESCRIPTION_LEN]
+        artifact.description = self._clean(description)[:MAX_ARTIFACT_DESCRIPTION_LEN]
         # The server doesn't know what a .log is, and a browser would download it
         artifact.mime = 'text/plain' if filename.endswith('.log') else mimetypes.guess_type(filename)[0]
         artifact.mime = mime or artifact.mime
@@ -1323,7 +1350,7 @@ class ptSuite:
         try:
             if not self.project_id:
                 self.validateProjectName()
-            response = self.pt_server.post('%d/hw_farm/' % self.project_id, data=json.dumps(profile))
+            response = self.pt_server.post('%d/hw_farm/' % self.project_id, data=self._clean(json.dumps(profile)))
             answer = response.json if isinstance(response.json, dict) else {}
             if response.status_code == httplib.OK and 'id' in answer:
                 logging.info("the host %s is #%d in perftracker" % (host.name, answer['id']))
@@ -1418,8 +1445,8 @@ class ptSuite:
 
     def toJson(self, pretty=False):
         if pretty:
-            return json.dumps(self, cls=ptJsonEncoder, indent=4, separators=(',', ': '))
-        return json.dumps(self, cls=ptJsonEncoder)
+            return self._clean(json.dumps(self, cls=ptJsonEncoder, indent=4, separators=(',', ': ')))
+        return self._clean(json.dumps(self, cls=ptJsonEncoder))
 
     def validateProjectName(self):
         if not self.project_name:
@@ -1526,6 +1553,9 @@ class ptSuite:
                      help="What only one job at a time can use: 'host' is this computer, 'suite' is this suite on any "
                           "computers, 'none' takes no lock. A job waits while another one has the lock. "
                           "The default is the choice of the suite, usually 'host'")
+        g.add_option("--pt-keep-paths", action="store_true",
+                     help="Send the full paths of this computer as they are. By default the folder of the git checkout "
+                          "becomes its name, and the home folder becomes '~'")
         g.add_option("--pt-no-live-output", action="store_true",
                      help="Do not send what this process prints to stdout and stderr, so the job has no 'Test output'")
         option_parser.add_option_group(g)
@@ -1576,6 +1606,8 @@ class ptSuite:
             self._live_results = False
         if _exists(options, 'pt_no_live_output'):
             self._live_output = False
+        if _exists(options, 'pt_keep_paths'):
+            self._redact = None
         if _exists(options, 'pt_lock'):
             self.lock = None if options.pt_lock == 'none' else options.pt_lock
 

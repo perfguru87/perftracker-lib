@@ -473,6 +473,23 @@ class HeartbeatTest(unittest.TestCase):
             self.assertIn(line, self.output)
         self.check_end('COMPLETED')
 
+    def test_output_has_no_full_paths(self):
+        code = self.run_suite("""
+            suite.start()
+            print('open ' + os.getcwd() + '/k6/a.js', flush=True)
+            os.system('echo saved ~/.cache/b.log')
+            sys.stdout.write('the last one: ' + os.getcwd()); sys.stdout.flush()
+            time.sleep(1)
+            suite.upload()
+        """)
+        self.assertEqual(code, 0, self.output)
+        name = os.path.basename(ROOT)
+        self.assertEqual(self.printed('stdout'),
+                         'open %s/k6/a.js\nsaved ~/.cache/b.log\nthe last one: %s' % (name, name))
+        # The terminal has the paths as they are
+        self.assertIn('open %s/k6/a.js' % os.path.realpath(ROOT), self.output)
+        self.assertNotIn(os.path.expanduser('~'), json.dumps(self.server.heartbeats))
+
     def test_output_is_sent_while_the_suite_runs(self):
         process = self.start("suite.start(); print('first', flush=True); time.sleep(30)")
         deadline = time.monotonic() + 20

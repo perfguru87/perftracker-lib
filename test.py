@@ -89,7 +89,7 @@ def test_all():
     for lib, _ in libs:
         test_one("pycodestyle %s \"%s\"" % (csopts, os.path.join(root, lib)))
 
-    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_containers" %
+    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_containers test_redact" %
              sys.executable)
 
     for lib, coverage_target in libs:

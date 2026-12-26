@@ -240,6 +240,30 @@ k6 = ptK6("/tmp/results", scripts_dir="k6", on_start=suite.reportCommand, on_log
 suite.run(tests, logs=logs)
 ```
 
+### Full paths of your computer
+
+A full path tells the name of the user and where they keep the sources, and a job can be exported and shown to other
+people. So the library hides the full paths in everything that it sends to the server or writes with `--pt-to-file`:
+the job and its tests, the heartbeats, the live output, and the attached text files such as logs.
+
+- The folder of the git checkout that the suite runs in becomes its own name. Without a checkout it is the current
+  folder
+- The home folder becomes `~`
+
+```
+/home/john/src/product/tests/perf/k6/create.js  ->  product/tests/perf/k6/create.js
+/home/john/.cache/tool/tool.log                 ->  ~/.cache/tool/tool.log
+```
+
+The terminal and the files on the disk keep the full paths. Attached files that are not texts are sent as they are.
+
+```python
+suite.redact.add('/mnt/data/john', 'data')    # one more path
+suite = ptSuite(..., redact_paths=False)      # send the paths as they are, the same as --pt-keep-paths
+```
+
+Only paths are hidden. The name of the user in another place, for example in the output of `ls -l`, stays.
+
 ### Long texts
 
 The server stores up to 1024 characters of a command line and of a test description. The library cuts longer ones, so
