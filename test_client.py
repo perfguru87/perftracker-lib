@@ -549,6 +549,29 @@ class ClientTest(unittest.TestCase):
         suite.addTest(ptTest('t3', scores=[1]))
         self.assertEqual(suite.tests[-1].seq_num, 3)
 
+    def test_expected_growth(self):
+        suite = self.new_suite()
+        expected = [('flat', None), ('linear-growing', 10), ('linear-stick', 7.5), ('zero', None), ('below-100', 0),
+                    ('above--0.5', 5), (None, None)]
+        for n, (growth, threshold) in enumerate(expected):
+            suite.addTest(ptTest('t%d' % n, scores=[1], expected=growth, threshold=threshold))
+        sent = [t.get('expected') for t in json.loads(suite.toJson())['tests']]
+        self.assertEqual(sent, [{'growth': 'flat'}, {'growth': 'linear-growing', 'threshold': 10},
+                                {'growth': 'linear-stick', 'threshold': 7.5}, {'growth': 'zero'},
+                                {'growth': 'below-100', 'threshold': 0}, {'growth': 'above--0.5', 'threshold': 5},
+                                None])
+        loaded = self.new_suite()
+        loaded.initFromJson(json.loads(suite.toJson()))
+        self.assertEqual([t.expected for t in loaded.tests], sent)
+
+        for growth, threshold, message in (
+                ('linear', None, 'expected must be'), ('below', None, 'expected must be'), ('below-x', 1, 'must be'),
+                ('flat ', None, 'expected must be'), (100, None, 'expected must be'), ('flat', -1, 'threshold must be'),
+                ('flat', '10', 'threshold must be'), ('flat', True, 'must be'), ('flat', float('nan'), 'must be'),
+                (None, 10, 'needs the expected growth')):
+            with self.assertRaisesRegex(AssertionError, message):
+                ptTest('t', expected=growth, threshold=threshold)
+
     def test_init_from_json_with_a_time_zone(self):
         suite = self.new_suite()
         suite.initFromJson({'begin': '2026-07-01T12:00:00+00:00', 'tests': [{'tag': 't', 'scores': [1]}]})
