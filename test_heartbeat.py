@@ -40,6 +40,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.endswith('/heartbeat'):
             self.server.heartbeats.append((self.path, data))
             self._answer(self.server.heartbeat_code, {})
+        elif self.path.endswith('/lock'):
+            self.server.locks.append((self.path, data))
+            # The answers in turn, the last one repeats. None: a server without locks
+            answers = self.server.lock_answers
+            answer = answers[min(len(self.server.locks), len(answers)) - 1] if answers else None
+            if answer is None:
+                self._answer(404, {})
+            else:
+                self._answer(200, answer)
         elif self.path.endswith('/output'):
             if self.server.output_code != 200:
                 self._answer(self.server.output_code, self.server.output_answer)
@@ -49,6 +58,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.server.uploads.append(data)
             self._answer(200, 'OK')
+
+    def do_DELETE(self):
+        self.server.unlocks.append(self.path)
+        self._answer(200, {'released': 1})
 
     def do_PATCH(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -66,6 +79,7 @@ class HeartbeatTest(unittest.TestCase):
         self.server.heartbeats, self.server.uploads, self.server.heartbeat_code = [], [], 200
         self.server.patches, self.server.patch_code, self.server.patch_delay = [], 200, 0
         self.server.outputs, self.server.output_code, self.server.output_answer = [], 200, {}
+        self.server.locks, self.server.unlocks, self.server.lock_answers = [], [], []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -173,8 +187,8 @@ class HeartbeatTest(unittest.TestCase):
                                  suite.setCurrentTest('next')
                                  """),
                              (signal.SIGINT, """
-                                 suite.start()
-                                 try:
+                                 try:  # start() is inside: with the lock the second heartbeat can come before its end
+                                     suite.start()
                                      time.sleep(30)
                                  except KeyboardInterrupt:
                                      pass
@@ -489,6 +503,78 @@ class HeartbeatTest(unittest.TestCase):
         """)
         self.assertEqual(code, 0, self.output)
         self.assertEqual(self.server.outputs, [])
+
+
+    # The lock of the host or of the suite, see lock.py
+
+    HELD = {'acquired': False, 'holder': {'job_id': 5, 'title': 'Other'}, 'message': "Waiting for the host mac: job #5 'Other' runs there"}
+    FREE = {'acquired': True, 'holder': None, 'message': ''}
+    LOCK = "from perftrackerlib import lock; lock.POLL_SEC = 0.3; "
+
+    def test_start_takes_the_lock_of_the_host(self):
+        self.server.lock_answers = [self.FREE]
+        self.assertEqual(self.run_suite(self.LOCK + "suite.start(); print('locked', suite.locked); suite.upload()"), 0)
+        self.assertIn('locked True', self.output)
+        (path, data), = self.server.locks
+        self.assertEqual(path, '/api/v1.0/7/job/%s/lock' % self.server.uploads[0]['uuid'])
+        self.assertEqual((data['scope'], len(data['key']), bool(data['name'])), ('host', 36, True))
+        self.check_end('COMPLETED')
+
+    def test_suite_waits_for_the_lock_and_reports_it(self):
+        self.server.lock_answers = [self.HELD, self.HELD, self.HELD, self.FREE]
+        code = "import datetime; was = suite.begin; suite.start(); print('locked', suite.locked, suite.begin > was); time.sleep(1.5); suite.upload()"
+        self.assertEqual(self.run_suite(self.LOCK + code), 0)
+        self.assertIn('locked True True', self.output)
+        self.assertEqual(len(self.server.locks), 4)
+        waiting = [r for r in self.reports() if r['status'] == 'WAITING']
+        self.assertTrue(waiting, self.output)
+        self.assertEqual({r['status_msg'] for r in waiting}, {self.HELD['message']})
+        # It runs after it has got the lock, and ends as usual
+        statuses = [data['status'] for _, data in self.server.heartbeats]
+        self.assertEqual(statuses[-1], 'COMPLETED')
+        self.assertIn('RUNNING', statuses[statuses.index('WAITING'):])
+
+    def test_lock_of_the_suite_and_no_lock(self):
+        self.server.lock_answers = [self.FREE]
+        self.run_suite("suite.suite_name = 'disk tests'; suite.lock = 'suite'; suite.start(); suite.upload()")
+        self.assertEqual([(d['scope'], d['key'], d['name']) for _, d in self.server.locks], [('suite', 'disk tests', 'disk tests')])
+        self.server.locks.clear()
+        self.run_suite("suite.lock = None; suite.start(); print('locked', suite.locked); suite.upload()")
+        self.assertEqual(self.server.locks, [])
+        self.assertIn('locked None', self.output)
+
+    def test_option_sets_the_lock(self):
+        self.server.lock_answers = [self.FREE]
+        code = """
+            import optparse
+            parser = optparse.OptionParser()
+            suite.addOptions(parser)
+            suite.handleOptions(parser.parse_args(['--pt-url', sys.argv[1], '--pt-lock', %r])[0])
+            suite.upload()
+        """
+        self.run_suite(code % 'suite')
+        self.assertEqual([d['scope'] for _, d in self.server.locks], ['suite'])
+        self.server.locks.clear()
+        self.run_suite(code % 'none')
+        self.assertEqual(self.server.locks, [])
+
+    def test_server_without_locks(self):
+        self.assertEqual(self.run_suite("suite.start(); print('locked', suite.locked); suite.upload()"), 0)
+        self.assertIn('locked None', self.output)
+        self.assertEqual(len(self.server.locks), 1)
+        self.check_end('COMPLETED')
+
+    def test_upload_takes_no_lock(self):
+        self.server.lock_answers = [self.HELD]
+        self.assertEqual(self.run_suite("suite.upload()"), 0)
+        self.assertEqual(self.server.locks, [])
+
+    def test_lock_with_a_timeout(self):
+        self.server.lock_answers = [self.HELD]
+        code = "suite.lock = None; suite.start(); print('got', lock.acquire(suite, 'host', timeout_sec=0.5)); suite.upload()"
+        self.assertEqual(self.run_suite(self.LOCK + code), 0)
+        self.assertIn('got False', self.output)
+        self.assertEqual(len(self.server.unlocks), 1)
 
 
 if __name__ == '__main__':
