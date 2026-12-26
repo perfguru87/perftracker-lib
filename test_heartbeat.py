@@ -504,10 +504,10 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(code, 0, self.output)
         self.assertEqual(self.server.outputs, [])
 
-
     # The lock of the host or of the suite, see lock.py
 
-    HELD = {'acquired': False, 'holder': {'job_id': 5, 'title': 'Other'}, 'message': "Waiting for the host mac: job #5 'Other' runs there"}
+    HELD = {'acquired': False, 'holder': {'job_id': 5, 'title': 'Other'},
+            'message': "Waiting for the host mac: job #5 'Other' runs there"}
     FREE = {'acquired': True, 'holder': None, 'message': ''}
     LOCK = "from perftrackerlib import lock; lock.POLL_SEC = 0.3; "
 
@@ -522,7 +522,8 @@ class HeartbeatTest(unittest.TestCase):
 
     def test_suite_waits_for_the_lock_and_reports_it(self):
         self.server.lock_answers = [self.HELD, self.HELD, self.HELD, self.FREE]
-        code = "import datetime; was = suite.begin; suite.start(); print('locked', suite.locked, suite.begin > was); time.sleep(1.5); suite.upload()"
+        code = "import datetime; was = suite.begin; suite.start(); "
+        code += "print('locked', suite.locked, suite.begin > was); time.sleep(1.5); suite.upload()"
         self.assertEqual(self.run_suite(self.LOCK + code), 0)
         self.assertIn('locked True True', self.output)
         self.assertEqual(len(self.server.locks), 4)
@@ -537,7 +538,8 @@ class HeartbeatTest(unittest.TestCase):
     def test_lock_of_the_suite_and_no_lock(self):
         self.server.lock_answers = [self.FREE]
         self.run_suite("suite.suite_name = 'disk tests'; suite.lock = 'suite'; suite.start(); suite.upload()")
-        self.assertEqual([(d['scope'], d['key'], d['name']) for _, d in self.server.locks], [('suite', 'disk tests', 'disk tests')])
+        self.assertEqual([(d['scope'], d['key'], d['name']) for _, d in self.server.locks],
+                         [('suite', 'disk tests', 'disk tests')])
         self.server.locks.clear()
         self.run_suite("suite.lock = None; suite.start(); print('locked', suite.locked); suite.upload()")
         self.assertEqual(self.server.locks, [])
@@ -569,9 +571,29 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(self.run_suite("suite.upload()"), 0)
         self.assertEqual(self.server.locks, [])
 
+    def test_suite_does_not_wait_for_the_job_it_is_a_part_of(self):
+        job = '11111111-1111-11e8-85cb-8c85907924ab'
+        self.server.lock_answers = [self.FREE, dict(self.HELD, holder={'job_id': 5, 'job_uuid': job, 'title': 'Outer'})]
+        inner = "inner = ptSuite(project_name='Test', pt_server_url=%s); inner.start(); "
+        inner += "print('inner', inner.locked); inner.upload()"
+        outer = self.LOCK + "suite.uuid = '%s'; suite.start(); print('outer', suite.locked); " % job
+        # In the same process
+        self.assertEqual(self.run_suite(outer + inner % 'sys.argv[1]' + "; suite.upload()"), 0)
+        self.assertIn('outer True', self.output)
+        self.assertIn('inner None', self.output)
+        # In a process that the suite starts
+        self.server.locks.clear()
+        child = "import sys; from perftrackerlib.client import ptSuite; " + inner % 'sys.argv[1]'
+        code = outer + "import subprocess; "
+        code += "subprocess.run([sys.executable, '-c', %r, sys.argv[1]], check=True); suite.upload()"
+        self.assertEqual(self.run_suite(code % child), 0)
+        self.assertIn('inner None', self.output)
+        self.assertEqual(len(self.server.locks), 2)
+
     def test_lock_with_a_timeout(self):
         self.server.lock_answers = [self.HELD]
-        code = "suite.lock = None; suite.start(); print('got', lock.acquire(suite, 'host', timeout_sec=0.5)); suite.upload()"
+        code = "suite.lock = None; suite.start(); "
+        code += "print('got', lock.acquire(suite, 'host', timeout_sec=0.5)); suite.upload()"
         self.assertEqual(self.run_suite(self.LOCK + code), 0)
         self.assertIn('got False', self.output)
         self.assertEqual(len(self.server.unlocks), 1)

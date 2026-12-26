@@ -132,6 +132,8 @@ if suite.locked is None:         # the server has no locks, or does not answer: 
 
 - The lock belongs to the job. Every heartbeat renews it, and the end of the job releases it. A job that was killed
   stops to report, and the server frees its lock in a minute.
+- A suite does not wait for another suite of the same process, or of a process that has started it. It goes on without
+  the lock, because the other one has it.
 - The lock needs the heartbeat, so `--pt-no-heartbeat` and `--pt-to-file` take no lock.
 - `upload()` without `start()` before it takes no lock: the tests are over there.
 - `perftrackerlib.lock.acquire(suite, 'suite', timeout_sec=600)` takes one more lock, or gives up after a time.
