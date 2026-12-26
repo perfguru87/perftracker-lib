@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -41,7 +42,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.heartbeats.append((self.path, data))
             is_asked = len(self.server.heartbeats) > 1 and self.server.stop_title in (None, data['title'])
             stop = self.server.stop if is_asked else None
-            self._answer(self.server.heartbeat_code, {'stop': stop} if stop else {})
+            answer = {'stop': stop} if stop else {}
+            if self.server.pause and len(self.server.heartbeats) > 1:
+                answer['pause'] = self.server.pause
+            self._answer(self.server.heartbeat_code, answer)
         elif self.path.endswith('/lock'):
             self.server.locks.append((self.path, data))
             # The answers in turn, the last one repeats. None: a server without locks
@@ -82,7 +86,7 @@ class HeartbeatTest(unittest.TestCase):
         self.server.patches, self.server.patch_code, self.server.patch_delay = [], 200, 0
         self.server.outputs, self.server.output_code, self.server.output_answer = [], 200, {}
         self.server.locks, self.server.unlocks, self.server.lock_answers = [], [], []
-        self.server.stop = self.server.stop_title = None
+        self.server.stop = self.server.stop_title = self.server.pause = None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -793,6 +797,114 @@ finally:
         self.assertEqual(code, 0, self.output)
         self.assertIn('other work', self.output)
         self.check_stopped()
+
+    # A user pauses the job in PerfTracker
+
+    def pause_in_perftracker(self, code, during_pause=None):
+        """The server pauses the job from the second heartbeat, for 2 seconds after the suite has begun to wait"""
+        self.server.pause = {'by': 'admin'}
+        process = self.start("import logging; logging.basicConfig(level=logging.INFO)\n"
+                             "heartbeat.PAUSE_POLL_SEC = 0.2\n" + textwrap.dedent(code))
+        deadline = time.monotonic() + 20
+        while not self.statuses('PAUSED') and time.monotonic() < deadline and process.poll() is None:
+            time.sleep(0.05)
+        (during_pause or (lambda process: time.sleep(2)))(process)
+        self.server.pause = None
+        self.output = process.communicate(timeout=30)[0]
+        return process.returncode
+
+    def statuses(self, status):
+        return [data for _, data in list(self.server.heartbeats) if data['status'] == status]
+
+    def test_pause_and_resume(self):
+        # The time from the end of the first test to the begin of the second one. The first one is not interrupted
+        for test in ("ptTest(name).execute('sleep 1')",
+                     "suite.setCurrentTest(name); suite.setCurrentTest(name, cmdline='x'); time.sleep(1); "
+                     "suite.setCurrentTest(None)",
+                     "suite.waitIfPaused(); time.sleep(1)",
+                     "time.sleep(1); suite.addTest(ptTest(name, scores=[1])); suite.upload()"):
+            with self.subTest(test=test):
+                self.server.heartbeats.clear()
+                code = self.pause_in_perftracker("""
+                    suite.lock = None  # it takes time, and the pause would come before the first test
+                    suite.start()
+                    def run(name):
+                        %s
+                    run('first')
+                    end = time.monotonic()
+                    run('second')
+                    print('took %%.1f.' %% (time.monotonic() - end))
+                    suite.setProgress(1, 1)
+                    suite.upload()
+                """ % test)
+                self.assertEqual(code, 0, self.output)
+                paused = self.statuses('PAUSED')
+                self.assertGreater(len(paused), 3)      # it asks more often than a running suite
+                self.assertEqual({r['status_msg'] for r in paused}, {'Paused by admin in PerfTracker'})
+                self.assertIn('the job is resumed', self.output)
+                self.assertEqual(self.statuses('COMPLETED')[0]['status_msg'], '')
+                if 'upload' not in test:
+                    self.assertGreater(float(re.search(r'took ([\d.]+)\.', self.output).group(1)), 2.5)
+        self.assertTrue(paused[0]['can_pause'])
+
+    def test_pause_does_not_count_in_the_remaining_time(self):
+        self.pause_in_perftracker("""
+            suite.start()
+            suite.setProgress(0, 4)
+            time.sleep(1)
+            suite.setProgress(1, 4)
+            suite.waitIfPaused()
+            print('eta', '%.0f.' % suite._getProgress()[2], 'paused', heartbeat.pausedSec() > 1.5)
+            suite.upload()
+        """)
+        self.assertIn('eta 3. paused True', self.output)
+
+    def test_stop_and_signals_end_a_paused_suite(self):
+        def stop(process):
+            self.server.stop = {'by': 'admin'}
+            process.wait(timeout=20)
+
+        def interrupt(process):
+            process.send_signal(signal.SIGINT)
+            process.wait(timeout=20)
+
+        for end, message in ((stop, 'Stopped by admin in PerfTracker'), (interrupt, 'SIGINT')):
+            with self.subTest(message=message):
+                self.server.heartbeats.clear()
+                self.server.stop = None
+                code = self.pause_in_perftracker("suite.start(); time.sleep(1); suite.waitIfPaused(); time.sleep(25)",
+                                                 end)
+                self.assertEqual(code, -signal.SIGINT, self.output)
+                self.assertEqual([r['status_msg'] for r in self.statuses('CANCELLED')], [message])
+
+    def test_pause_survives_a_server_that_is_down(self):
+        def down(process):
+            self.server.heartbeat_code = 500
+            time.sleep(1.5)
+            self.assertIsNone(process.poll())
+            self.server.heartbeat_code = 200
+
+        code = self.pause_in_perftracker("suite.start(); time.sleep(1); begin = time.monotonic(); "
+                                         "suite.waitIfPaused(); "
+                                         "print('long', time.monotonic() - begin > 1.4); suite.upload()", down)
+        self.assertEqual(code, 0, self.output)
+        self.assertIn('long True', self.output)
+
+    def test_forked_child_is_not_paused(self):
+        # The child has a copy of the pause, and no heartbeats that would end it
+        code = self.pause_in_perftracker("""
+            suite.start()
+            while not heartbeat._pause_reason():
+                time.sleep(0.05)
+            if os.fork() == 0:
+                heartbeat.waitIfPaused()
+                os._exit(7)
+            print('child', os.waitstatus_to_exitcode(os.wait()[1]))
+            suite.waitIfPaused()
+            suite.upload()
+        """)
+        self.assertEqual(code, 0, self.output)
+        self.assertIn('child 7', self.output)
 
 
 if __name__ == '__main__':
