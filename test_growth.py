@@ -223,6 +223,43 @@ class GrowthTest(unittest.TestCase):
                          [(['read'], '%d rows' % size, '/k6/read.log', 'client', '', None) for size in (10, 20)])
         self.assertEqual(len(attached), 14)
 
+    def test_volume(self):
+        now, calls = [1000.0], []
+
+        def volume():
+            calls.append(len([line for line in self.log if line == 'step']))
+            now[0] += cost[0]
+            return {'Rows': len(calls)}
+
+        class Steps:
+            def grows(self, options):
+                return options.batch
+
+            def steps(self, options, size):
+                yield ptStep('read', self.measure, [('Read', 'read')])
+
+            def measure(this):
+                self.log.append('step')
+                now[0] += 25
+                yield ptResult('Read', 'read', 1, 'ms')
+
+        # Before the first step, after each of the first 10, then every minute, and at the end
+        for cost, later in (([0], [13, 16, 19, 20]), ([10], [18, 20])):
+            del self.log[:], calls[:]
+            suite = self.suite('--target', '200')
+            with mock.patch.object(growth.time, 'monotonic', side_effect=lambda: now[0]):
+                self.assertEqual(suite.run([Steps()], volume=volume), 0)
+            self.assertEqual(calls, list(range(11)) + later)
+            self.assertEqual(suite.suite.volume['values'], [{'name': 'Rows', 'value': len(calls), 'unit': ''}])
+
+    def test_volume_does_not_break_a_run(self):
+        for wrong in (mock.Mock(side_effect=OSError('no database')), lambda: {}, lambda: {'Rows': None}):
+            suite = self.suite()
+            with self.assertLogs(level='WARNING') as logs:
+                self.assertEqual(suite.run([Write(self.log)], volume=wrong), 0)
+            self.assertIn('the volume of the data is unknown', logs.output[0])
+            self.assertIsNone(suite.suite.volume)
+
     def test_logs_do_not_break_a_run(self):
         suite = self.suite('--target', '20')
         with self.assertLogs(level='WARNING') as warnings:

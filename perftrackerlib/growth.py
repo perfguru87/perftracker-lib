@@ -188,6 +188,13 @@ class ptLog:
     filename: str = None
 
 
+# When to measure the volume of the data, see `volume` of ptGrowthSuite.run(): after each of the first steps, then at
+# this interval (sec). A slow measurement must not take more than this part of the time of the run
+VOLUME_FIRST_STEPS = 10
+VOLUME_INTERVAL_SEC = 60
+VOLUME_MAX_PART = 0.05
+
+
 # More rounds than any run has. The number of a test in the job is the number of its chart and of its point
 MAX_ROUNDS = 100000
 
@@ -235,6 +242,9 @@ class ptGrowthSuite:
         self._after_round = None
         self._problems = None
         self._logs = None
+        self._volume = None
+        self._volume_steps = 0
+        self._volume_due = 0  # time.monotonic()
         self._step_logs = []  # ptLog of the current step, see addLog()
         self._logs_off = False
         self._ranks = {}  # {chart: its place in the job}
@@ -340,7 +350,7 @@ class ptGrowthSuite:
         self._dashboards = dashboards or {}
         return node
 
-    def run(self, tests, after_round=None, problems=None, logs=None, start=0):
+    def run(self, tests, after_round=None, problems=None, logs=None, start=0, volume=None):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
 
@@ -352,10 +362,17 @@ class ptGrowthSuite:
                       the step, together with the logs of addLog()
         start       - the size of the data that is already there, if the run does not begin with no data. It is the size
                       of the first round, so give a multiple of the batch to have the same X axis as other runs
+        volume      - returns how much data the tested product has now: {"Database size": (1.5, "GB"), "Rows": 40000},
+                      see ptSuite.setVolume(). PerfTracker shows it in the details of the job. The suite calls it before
+                      the first step, after each of the first 10 steps, then about once a minute, and at the end. It is
+                      always between the steps, so it does not spoil their results. If it is slow, then it is called
+                      less often
         """
         self._after_round = after_round
         self._problems = problems
         self._logs = logs
+        self._volume = volume
+        self._volume_steps, self._volume_due = 0, 0
         self._metrics = ptRunMetrics(self.suite, self.options.metrics_url, self.options.grafana_url,
                                      disk_path=self._disk_path)
         self._metrics.start(self._dashboards)
@@ -391,6 +408,20 @@ class ptGrowthSuite:
         except Exception as e:
             logging.warning("step '%s': the logs are not attached: %s" % (step.name, e))
 
+    def _measureVolume(self, is_step=True):
+        if not self._volume:
+            return
+        begin = time.monotonic()
+        self._volume_steps += is_step
+        if is_step and self._volume_steps > VOLUME_FIRST_STEPS and begin < self._volume_due:
+            return
+        try:
+            self.suite.setVolume(self._volume())
+        except Exception as e:  # the results are more important
+            logging.warning("the volume of the data is unknown: %s" % e)
+        end = time.monotonic()
+        self._volume_due = end + max(VOLUME_INTERVAL_SEC, (end - begin) / VOLUME_MAX_PART)
+
     def _run(self, tests, start=0):
         options = self.options
         started = time.monotonic()
@@ -399,6 +430,7 @@ class ptGrowthSuite:
         logging.info("the plan: %d rounds, %d results" % (len(rounds), self._total))
         # Only a whole upload has the plan. Without it, the charts of the first round have no final X axis
         self._upload()
+        self._measureVolume(is_step=False)
         for number, steps in enumerate(rounds, 1):
             size = steps[0][1]
             minutes = (time.monotonic() - started - pausedSec()) / 60
@@ -414,6 +446,7 @@ class ptGrowthSuite:
                         test.prepare()
                     previous = test
                     self._runStep(step, size)
+                    self._measureVolume()
                     self._done += len(step.charts)
             finally:
                 # After an error, the job keeps the results until now
@@ -422,6 +455,7 @@ class ptGrowthSuite:
                 self._upload_failed = self._upload(must_succeed=False) is False
                 self._finishRound()
         self.suite.setProgress(self._total, self._total)
+        self._measureVolume(is_step=False)
         if self._upload_failed:
             self._upload()  # the last chance, and the run must fail if the results are not saved
         logging.info("finished in %.1f min, %d results with errors" % (

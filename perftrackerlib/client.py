@@ -57,6 +57,7 @@ LOG_TTL_DAYS = 90
 
 # The server refuses a job with another uid or with more dashboards
 DASHBOARD_UID_RE = re.compile(r'[A-Za-z0-9_-]{1,40}')
+MAX_VOLUME_VALUES = 32  # of setVolume(), the server takes no more
 MAX_DASHBOARDS = 20
 
 # (connect, read) timeouts in seconds: a server that doesn't answer must not hang the suite forever
@@ -862,6 +863,7 @@ class ptSuite:
         # The limits that the tests ran with, for the page of the job: {'name': 'small', 'about': '2 vCPU and 8 GB'}.
         # The `about` is optional. ptGrowthSuite.describe() sets it. An older server ignores it
         self.env_profile = None
+        self.volume = None  # from setVolume()
         self.links = links if links else {}
 
         self._id2node = {}
@@ -947,6 +949,41 @@ class ptSuite:
         # In this order: the heartbeat thread needs the pace as soon as it sees the progress
         self._updatePace(float(done))
         self._progress = (float(done), float(total), eta_sec)
+
+    def setVolume(self, values):
+        """
+        Tells the server how much data the tested product has now, for the details of the job. The next heartbeat sends
+        it, so call it as often as you like, for example once a minute. Each call replaces the previous values.
+
+            suite.setVolume({"Database size": (1.5, "GB"), "Tenants": 40000, "Tasks": 81200})
+
+        values - {name: value or (value, unit)}, up to 32 of them. A value is a number or a short text. The names and
+                 the texts have up to 64 characters
+
+        The library can't measure it on its own. Do it between the tests, because a query that counts millions of rows
+        spoils the results of a test. ptGrowthSuite.run() has the parameter `volume` for that.
+        It needs a server since 1.0.0-alpha.11, an older one ignores it.
+        """
+        _check(isinstance(values, dict) and 0 < len(values) <= MAX_VOLUME_VALUES,
+               "volume must be a dict with 1 to %d values" % MAX_VOLUME_VALUES)
+        items = []
+        for name, value in values.items():
+            value, unit = value if isinstance(value, tuple) and len(value) == 2 else (value, '')
+            name, unit = str(name).strip(), str(unit or '').strip()
+            if isinstance(value, str):
+                value = value.strip()
+                is_good = 0 < len(value) <= 64
+            else:
+                is_good = not isinstance(value, bool)
+                try:
+                    # Decimal of a database driver, numpy, etc
+                    value = int(value) if value == int(value) else float(value)
+                except (TypeError, ValueError, OverflowError):  # also NaN and Infinity
+                    is_good = False
+            is_good = is_good and 0 < len(name) <= 64 and len(unit) <= 64
+            _check(is_good, "wrong value of the volume: %r" % ((name, value),))
+            items.append({'name': name, 'value': value, 'unit': unit})
+        self.volume = {'at': datetime.datetime.now().astimezone().isoformat(), 'values': items}
 
     def planTests(self, tag, categories, group=None):
         """
@@ -1082,6 +1119,7 @@ class ptSuite:
             'current_test': self._current_test or pt_heartbeat.executingTest(),
             'can_stop': True,  # see ptHeartbeat: the answer can tell to stop the job, or to pause it
             'can_pause': True,
+            **({'volume': self.volume} if self.volume else {}),
         }
 
     def addNode(self, node):

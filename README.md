@@ -101,6 +101,18 @@ If your suite handles an error itself and then calls `sys.exit()`, call `suite.a
 see the exit code. To turn the heartbeats off use `--pt-no-heartbeat` or `ptSuite(heartbeat=False)`.
 See `examples/pt_suite_example_progress.py`.
 
+### Volume of the data
+
+A suite can tell how much data the tested product has now. PerfTracker shows it in the details of the job:
+
+```python
+suite.setVolume({"Database size": (1.5, "GB"), "Tenants": 40000, "Tasks": 81200})
+```
+
+The suite decides what to send, up to 32 numbers or short texts, and measures it between its tests. The next heartbeat sends
+the latest values. `ptGrowthSuite` knows when to measure: `suite.run(tests, volume=get_volume)` calls the function after each of
+the first 10 steps, then about once a minute.
+
 ### Live results
 
 The library sends every result to the server in about a second after `suite.addTest()`, so there is no need to call

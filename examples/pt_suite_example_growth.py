@@ -61,8 +61,15 @@ class Search:
                        begin=begin, end=end, description="Repeats this query: %s" % query)
 
 
+def volume():
+    """How much data there is now, for the details of the job. The suite decides what to show"""
+    pages, page_size = (database.execute("PRAGMA %s" % name).fetchone()[0] for name in ("page_count", "page_size"))
+    return {"Database size": (round(pages * page_size / 1024 / 1024, 3), "MB"),
+            "Goods": database.execute("SELECT count(*) FROM goods").fetchone()[0]}
+
+
 if __name__ == "__main__":
     suite.parse()
     database.execute("CREATE TABLE goods (id INTEGER PRIMARY KEY, name TEXT)")
     suite.describe("SQLite", sqlite3.sqlite_version)
-    sys.exit(suite.run([Insert(), Search()]))
+    sys.exit(suite.run([Insert(), Search()], volume=volume))

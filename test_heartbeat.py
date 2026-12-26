@@ -271,6 +271,34 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(last['planned_tests'], [{'tag': 't', 'group': 'g', 'categories': ['1', '2']},
                                                  {'tag': 't', 'group': '', 'categories': ['1 thread', '2 threads']}])
 
+    def test_volume(self):
+        self.run_suite('''
+            from decimal import Decimal
+            suite.start()
+            suite.setVolume({'Database size': (1.5, 'GB'), 'Tasks': Decimal(7), 'Storage': ' S3 '})
+            time.sleep(0.5)
+            for wrong in ({}, 5, {'a': None}, {'a': True}, {'a': float('nan')}, {'a': float('inf')}, {'': 1},
+                          {'a' * 65: 1}, {'a': (1, 'x' * 65)}, {n: n for n in range(33)}):
+                try:
+                    suite.setVolume(wrong)
+                except AssertionError as e:
+                    assert 'volume' in str(e), e
+                else:
+                    raise ValueError(wrong)
+            suite.upload()
+            suite.setVolume({'Tasks': 8})
+        ''')
+        beats = [beat.get('volume') for _, beat in self.server.heartbeats]
+        self.assertIsNone(beats[0])
+        volumes = [volume['values'] for volume in beats if volume]
+        first = [{'name': 'Database size', 'value': 1.5, 'unit': 'GB'}, {'name': 'Tasks', 'value': 7, 'unit': ''},
+                 {'name': 'Storage', 'value': 'S3', 'unit': ''}]
+        self.assertEqual(volumes[0], first)
+        self.assertEqual(self.server.uploads[0]['volume']['values'], first)
+        # The last heartbeat has the last one
+        self.assertEqual(volumes[-1], [{'name': 'Tasks', 'value': 8, 'unit': ''}])
+        self.assertRegex(beats[-1]['at'], r'^20\d\d-.*T.*[+-]\d\d:\d\d$')
+
     def test_current_test(self):
         self.run_suite("""
             heartbeat.INTERVAL_SEC = 60
