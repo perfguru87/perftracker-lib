@@ -466,6 +466,7 @@ class ptTest:
         if cmdline is None:
             raise ptRuntimeException("execute() must be supplied with the 'cmdline' argument, got None")
 
+        pt_heartbeat.testMayStart()
         if self._auto_begin is None:
             self.begin = datetime.datetime.now()
 
@@ -848,6 +849,7 @@ class ptSuite:
         self.locked = None  # True: the job has the lock. None: no lock is asked for, or the server has no locks
         self._lock_wait = None  # while the suite waits for the lock: what the server shows as the reason
         self._current_test = None
+        self._tells_tests = False
         self._uploaded = False
         self._progress = None  # (done, total, eta_sec) from setProgress()
         self._pace_begin = None  # (time, done) when the work has started
@@ -930,16 +932,40 @@ class ptSuite:
         time of the test.
         """
         current = None
+        self._tells_tests = True
         if tag is not None:
             pt_heartbeat.testStarts()
             current = {'tag': str(tag), 'group': group or '', 'category': str(category) if category is not None else '',
                        'description': description or '', 'cmdline': cmdline or ''}
             previous = self._current_test
             same = previous and all(previous[key] == current[key] for key in ('tag', 'group', 'category'))
+            if not same:
+                pt_heartbeat.waitIfPaused()
             current['begin'] = previous['begin'] if same else datetime.datetime.now().astimezone().isoformat()
         self._current_test = current
         if self._heartbeat:
             self._heartbeat.wakeStatus()
+
+    def waitIfPaused(self):
+        """
+        Waits while the job is paused in PerfTracker. ptTest.execute(), setCurrentTest() and upload() do it on their
+        own, so call it only if your suite uses none of them between its tests
+        """
+        pt_heartbeat.waitIfPaused()
+
+    def _skipPause(self, seconds):
+        """The time of a pause does not count in the pace of the tests, from which the remaining time is estimated"""
+        if self._pace_begin:
+            self._pace_begin = (self._pace_begin[0] + seconds, self._pace_begin[1])
+        if self._pace_last:
+            self._pace_last = (self._pace_last[0] + seconds, self._pace_last[1])
+
+    def _pauseAfterUpload(self):
+        """A suite that does not tell when its tests start is between them after an upload, if it is not the last one"""
+        done, total, _ = self._getProgress()
+        is_over = total and done >= total
+        if self._heartbeat and not self._tells_tests and not is_over and sys.exc_info()[0] is None:
+            pt_heartbeat.testMayStart()
 
     def complete(self):
         """The job has done its work. Not needed if the process exits after that"""
@@ -1014,7 +1040,8 @@ class ptSuite:
             'progress_total': total,
             'eta': eta_sec,
             'current_test': self._current_test or pt_heartbeat.executingTest(),
-            'can_stop': True,  # see ptHeartbeat: the answer can tell to stop the job
+            'can_stop': True,  # see ptHeartbeat: the answer can tell to stop the job, or to pause it
+            'can_pause': True,
         }
 
     def addNode(self, node):
@@ -1323,13 +1350,15 @@ class ptSuite:
                        break the suite, the method logs a warning and returns False. The next upload() sends all the
                        results again, so the last one must succeed.
         """
-        if must_succeed:
-            return self._upload()
         try:
-            return self._upload()
+            result = self._upload()
         except (ptRuntimeException, requests.exceptions.RequestException) as e:
+            if must_succeed:
+                raise
             logging.warning("the results are not uploaded to perftracker, the next upload has them too: %s" % e)
-            return False
+            result = False
+        self._pauseAfterUpload()
+        return result
 
     def _upload(self):
         if not self.project_name and not self._save_to_file:

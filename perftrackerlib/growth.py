@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from optparse import OptionParser
 from typing import Any, Callable
 
+from perftrackerlib.heartbeat import pausedSec
 from perftrackerlib.client import ptHost, ptSuite, ptTest, ptVM
 from perftrackerlib.metrics.run import ptRunMetrics
 
@@ -381,7 +382,7 @@ class ptGrowthSuite:
         self._upload()
         for number, steps in enumerate(rounds, 1):
             size = steps[0][1]
-            minutes = (time.monotonic() - started) / 60
+            minutes = (time.monotonic() - started - pausedSec()) / 60
             if options.time_limit and minutes >= options.time_limit:
                 logging.info("the time limit is reached at %d %s" % (size, self.unit))
                 break
@@ -455,7 +456,7 @@ class ptGrowthSuite:
         """Shows the part of the results that are ready, or the used part of the time limit if it will end the run"""
         done = self._done
         if self.options.time_limit:
-            used = (time.monotonic() - started) / 60 / self.options.time_limit
+            used = (time.monotonic() - started - pausedSec()) / 60 / self.options.time_limit
             # The round that has begun before the limit still has to finish
             done = max(done, self._total * min(used, 0.99))
         self.suite.setProgress(done, self._total)

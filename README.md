@@ -59,6 +59,12 @@ answer to the next heartbeat, in 5 seconds or less, and ends the process:
   force with the exit code 130, together with the processes that it has started
 - All suites of the process end, not only the one that was stopped
 
+`Actions`, `Pause` (PerfTracker 1.0.0-alpha.8) pauses the job, and `Resume` continues it. The test that runs now finishes first,
+because a frozen test has wrong results. Then the suite waits in the next `test.execute()`, `suite.setCurrentTest()`, or at the
+end of `suite.upload()` if the suite uses none of them. Other suites can call `suite.waitIfPaused()` between their tests. The
+library asks the server every 3 seconds if it can go on. A paused job has the lock of its computer, and the time of the pause
+does not count in the remaining time and in `--time-limit` of a growth suite.
+
 Tell the library the amount of work to see the progress and the remaining time. The units can be any:
 
 ```

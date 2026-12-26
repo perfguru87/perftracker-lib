@@ -51,6 +51,8 @@ FINAL_TIMEOUT_SEC = 3
 # The suite that a user stops in PerfTracker has this time to clean up, then the process is ended by force
 STOP_GRACE_SEC = 60
 STOP_EXIT_CODE = 130  # the same as after Ctrl+C in a shell
+# While the job is paused, the library asks the server this often if it can go on
+PAUSE_POLL_SEC = 3
 # The requests with the output of the process in a row, the rest waits for the next turn
 OUTPUT_REQUESTS = 4
 FINAL_OUTPUT_REQUESTS = 40
@@ -58,6 +60,8 @@ FINAL_OUTPUT_REQUESTS = 40
 RUNNING = 'RUNNING'
 # The suite waits for the lock of its host or of its suite, see lock.py
 WAITING = 'WAITING'
+# A user has paused the job in PerfTracker, the suite waits before its next test
+PAUSED = 'PAUSED'
 COMPLETED = 'COMPLETED'
 ABORTED = 'ABORTED'
 CANCELLED = 'CANCELLED'
@@ -72,6 +76,10 @@ _signals_hooked = False
 _exit_reason = None
 # A user has stopped a job of this process in PerfTracker. It can't be undone, unlike a signal
 _is_stopping = False
+# The threads that wait in waitIfPaused(), when the first of them began to wait, and the time of the previous pauses
+_paused_threads = set()
+_paused_since = None
+_paused_sec = 0
 # Not empty after the suite was interrupted with SIGTERM because of the stop
 _exit_interrupted = []
 # The tests that run now inside executing(), the latest one last
@@ -110,6 +118,56 @@ def testStarts():
         _exit_reason = None
 
 
+def testMayStart():
+    """Like waitIfPaused(), but does nothing inside of a test of setCurrentTest(): a pause there spoils its results"""
+    suites = [heartbeat._suite() for heartbeat in list(_heartbeats)]
+    if not any(suite is not None and suite._current_test for suite in suites):
+        waitIfPaused()
+
+
+def waitIfPaused():
+    """
+    If a user has paused a job of this process in PerfTracker, waits until it is resumed.
+
+    The heartbeats go on in their thread, and their answers tell when it is resumed. Ctrl+C and the stop work here too
+    """
+    global _paused_since, _paused_sec
+    reason = _pause_reason()
+    if not reason:
+        return
+    logging.info("%s: the suite waits before the next test" % reason)
+    begin = time.monotonic()
+    if not _paused_threads:
+        _paused_since = begin
+    _paused_threads.add(threading.get_ident())
+    _wake_status_all()
+    try:
+        while _pause_reason() and not _is_stopping:
+            time.sleep(0.2)
+    finally:
+        _paused_threads.discard(threading.get_ident())
+        if not _paused_threads and _paused_since is not None:
+            paused, _paused_since = time.monotonic() - _paused_since, None
+            _paused_sec += paused
+            for heartbeat in list(_heartbeats):
+                suite = heartbeat._suite()
+                if suite is not None:
+                    suite._skipPause(paused)
+        _wake_status_all()
+    logging.info("the job is resumed after %d seconds" % (time.monotonic() - begin))
+
+
+def pausedSec():
+    """For how long the jobs of this process were paused"""
+    since = _paused_since
+    return _paused_sec + (time.monotonic() - since if since is not None else 0)
+
+
+def _pause_reason():
+    # A forked child has copies of the heartbeats, and nobody would resume them
+    return next((h._pause for h in list(_heartbeats) if h._pause and not h._finished and h._pid == os.getpid()), None)
+
+
 def _wake_status_all():
     for heartbeat in list(_heartbeats):
         heartbeat.wakeStatus()
@@ -129,6 +187,7 @@ class ptHeartbeat:
         self.output = None  # ptOutput while the output of the process is caught
         self._finished = False
         self._warned = False
+        self._pause = None  # the reason if a user has paused the job
 
     def start(self):
         _install_hooks()
@@ -193,7 +252,8 @@ class ptHeartbeat:
         due = time.monotonic()
         while True:
             # Skip what is missed, e.g. while the computer was sleeping
-            due = max(due + INTERVAL_SEC, time.monotonic())
+            interval = min(INTERVAL_SEC, PAUSE_POLL_SEC) if self._pause else INTERVAL_SEC
+            due = max(due + interval, time.monotonic())
             while self._new_results.wait(max(0, due - time.monotonic())):
                 if self._stopped.wait(min(RESULTS_DELAY_SEC, max(0, due - time.monotonic()))):
                     return
@@ -280,9 +340,14 @@ class ptHeartbeat:
             output.stop()
 
     def _send_alive(self, suite):
-        """The job runs, or it waits for a lock and tells for which one"""
-        waits = suite._lock_wait
-        self._send(suite, WAITING if waits else RUNNING, waits or '')
+        """The job runs, waits for a lock and tells for which one, or is paused and tells by whom"""
+        waits, pause = suite._lock_wait, self._pause
+        if waits:
+            self._send(suite, WAITING, waits)
+        elif pause and _paused_threads:
+            self._send(suite, PAUSED, pause)
+        else:
+            self._send(suite, RUNNING)
 
     @property
     def supported(self):
@@ -297,10 +362,13 @@ class ptHeartbeat:
             if response.status_code == HTTP_NOT_FOUND:
                 logging.info("the perftracker server doesn't support heartbeats, the job status will not be reported")
                 self._stopped.set()
+                self._pause = None
                 return
             response.raise_for_status()
             self._warned = False
-            stop = self._get_stop(response)
+            stop = self._get_request(response, 'stop', 'Stopped')
+            # After a failed heartbeat the job stays as it was: paused or not
+            self._pause = None if stop else self._get_request(response, 'pause', 'Paused')
         except Exception as e:
             if not self._warned:
                 logging.warning("can't report the job status to perftracker: %s" % str(e))
@@ -310,16 +378,16 @@ class ptHeartbeat:
             _stop_process(self, stop)
 
     @staticmethod
-    def _get_stop(response):
-        """Returns the reason if a user has stopped the job in PerfTracker, or None"""
+    def _get_request(response, key, done):
+        """Returns the reason if a user has stopped or paused the job in PerfTracker, or None"""
         try:
-            stop = response.json().get('stop')
+            request = response.json().get(key)
         except (ValueError, AttributeError):
             return None
-        if not stop:
+        if not request:
             return None
-        by = stop.get('by') if isinstance(stop, dict) else None
-        return 'Stopped by %s in PerfTracker' % by if by else 'Stopped in PerfTracker'
+        by = request.get('by') if isinstance(request, dict) else None
+        return '%s by %s in PerfTracker' % (done, by) if by else '%s in PerfTracker' % done
 
 
 def _finish_all():
