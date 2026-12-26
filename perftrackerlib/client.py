@@ -31,6 +31,7 @@ from dateutil import parser
 from optparse import OptionParser, OptionGroup
 
 from perftrackerlib import heartbeat as pt_heartbeat
+from perftrackerlib import lock as pt_lock
 from perftrackerlib.helpers.tee import Tee
 from perftrackerlib.helpers.decorators import cached_property
 from perftrackerlib.helpers.ptshell import ptShell, ptShellFromFile
@@ -780,9 +781,12 @@ class ptSuite:
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
                  pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True,
-                 live_output=True):
+                 live_output=True, lock=pt_lock.HOST):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
+        lock       - what only one job at a time can use: 'host' (this computer, the default), 'suite' (this suite, on
+                     any computers), or None. start() takes the lock and waits while another job has it. It needs the
+                     heartbeat. A suite can also change `self.lock` before start(), and the user has --pt-lock
         suite_name - suite name to filter/search: 'disk tests'
         uuid       - unique job run uuid, pass existing one to overwrite/append data
         append     - set to True to append data to existing job data with given uuid
@@ -840,6 +844,9 @@ class ptSuite:
         self._live_results = live_results
         self._live_output = live_output
         self._heartbeat = None
+        self.lock = lock
+        self.locked = None  # True: the job has the lock. None: no lock is asked for, or the server has no locks
+        self._lock_wait = None  # while the suite waits for the lock: what the server shows as the reason
         self._current_test = None
         self._uploaded = False
         self._progress = None  # (done, total, eta_sec) from setProgress()
@@ -860,12 +867,15 @@ class ptSuite:
         state['_heartbeat_enabled'] = False
         return state
 
-    def start(self):
+    def start(self, lock=True):
         """
         Starts reporting to the server that the job is running. The job appears on the server at once.
 
+        Then it takes the lock of `self.lock`, by default of this computer: if another job runs there, it waits until
+        that job ends, and the server shows this job as waiting. `self.locked` tells if the job has the lock.
+
         handleOptions() and upload() call it, so call it only if your suite doesn't use handleOptions(), and its first
-        upload() is not in the very beginning.
+        upload() is not in the very beginning. upload() takes no lock: the tests are over there.
         """
         if self._heartbeat or not self._heartbeat_enabled or self._save_to_file or not self.project_name:
             return
@@ -873,6 +883,15 @@ class ptSuite:
             self.validateProjectName()
         self._heartbeat = pt_heartbeat.ptHeartbeat(self)
         self._heartbeat.start()
+        if lock and self.lock and self._heartbeat.supported:
+            self.locked = pt_lock.acquire(self, self.lock)
+
+    def _setLockWait(self, message):
+        """lock.py: the suite waits for a lock (the reason), or does not wait any more (None)"""
+        if message != self._lock_wait:
+            self._lock_wait = message
+            if self._heartbeat:
+                self._heartbeat.wakeStatus()
 
     def setProgress(self, done, total, eta_sec=None):
         """
@@ -935,7 +954,7 @@ class ptSuite:
         self._finish(pt_heartbeat.CANCELLED, reason)
 
     def _finish(self, status, reason=''):
-        self.start()
+        self.start(lock=False)
         if self._heartbeat:
             self._heartbeat.finish(status, str(reason))
 
@@ -1338,7 +1357,7 @@ class ptSuite:
                 logging.info("saving json data to %s" % self._save_to_file)
             return True
 
-        self.start()
+        self.start(lock=False)  # the tests are over, or the suite has the lock already
 
         logging.debug("posting data to %s:\n%s" % ('/%d/job/' % self.project_id, json_prettified))
 
@@ -1385,6 +1404,10 @@ class ptSuite:
                      help="Do not report to perftracker that the job is running, its progress and how it has ended")
         g.add_option("--pt-no-live-results", action="store_true",
                      help="Do not send every result at once, only when the suite uploads the whole job")
+        g.add_option("--pt-lock", type="choice", choices=list(pt_lock.SCOPES) + ['none'],
+                     help="What only one job at a time can use: 'host' is this computer, 'suite' is this suite on any "
+                          "computers, 'none' takes no lock. A job waits while another one has the lock. "
+                          "The default is the choice of the suite, usually 'host'")
         g.add_option("--pt-no-live-output", action="store_true",
                      help="Do not send what this process prints to stdout and stderr, so the job has no 'Test output'")
         option_parser.add_option_group(g)
@@ -1435,6 +1458,8 @@ class ptSuite:
             self._live_results = False
         if _exists(options, 'pt_no_live_output'):
             self._live_output = False
+        if _exists(options, 'pt_lock'):
+            self.lock = None if options.pt_lock == 'none' else options.pt_lock
 
         self.validateProjectName()
         self.start()

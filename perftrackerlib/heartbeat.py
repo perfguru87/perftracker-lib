@@ -49,6 +49,8 @@ OUTPUT_REQUESTS = 4
 FINAL_OUTPUT_REQUESTS = 40
 
 RUNNING = 'RUNNING'
+# The suite waits for the lock of its host or of its suite, see lock.py
+WAITING = 'WAITING'
 COMPLETED = 'COMPLETED'
 ABORTED = 'ABORTED'
 CANCELLED = 'CANCELLED'
@@ -190,7 +192,7 @@ class ptHeartbeat:
                     suite = self._suite()
                     if suite is None:
                         return
-                    self._send(suite, RUNNING)
+                    self._send_alive(suite)
                     del suite  # do not keep it alive
                     if self._stopped.is_set():
                         return
@@ -209,7 +211,7 @@ class ptHeartbeat:
             suite = self._suite()
             if suite is None:
                 return
-            self._send(suite, RUNNING)
+            self._send_alive(suite)
             del suite  # do not keep it alive until the next heartbeat
             # Also finds the tests that have changed without addTest()
             if self._stopped.is_set() or not self._send_results() or not self._send_output():
@@ -265,6 +267,16 @@ class ptHeartbeat:
         output, self.output = self.output, None
         if output:
             output.stop()
+
+    def _send_alive(self, suite):
+        """The job runs, or it waits for a lock and tells for which one"""
+        waits = suite._lock_wait
+        self._send(suite, WAITING if waits else RUNNING, waits or '')
+
+    @property
+    def supported(self):
+        """False if the server has no heartbeats, or the job has ended"""
+        return not self._stopped.is_set()
 
     def _send(self, suite, status, message='', timeout=TIMEOUT_SEC):
         try:

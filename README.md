@@ -114,6 +114,30 @@ between both streams and each of them.
   the output of a job
 - To turn it off use `--pt-no-live-output` or `ptSuite(live_output=False)`
 
+### One job at a time on a computer
+
+Two performance tests on one computer spoil the results of each other. So `ptSuite.start()` (and `handleOptions()`, which
+calls it) takes the lock of this computer on the perftracker server. If another job runs there, the suite waits until
+that job ends. The server shows the waiting job on the page of jobs as "Waiting for a lock", with the job that it waits
+for.
+
+```python
+suite = ptSuite(...)             # lock='host' is the default
+suite = ptSuite(..., lock='suite')   # only one run of this suite at a time, on any computers
+suite = ptSuite(..., lock=None)      # no lock
+suite.handleOptions(options)     # waits here, --pt-lock host|suite|none changes the choice of the suite
+if suite.locked is None:         # the server has no locks, or does not answer: the suite goes on
+    ...
+```
+
+- The lock belongs to the job. Every heartbeat renews it, and the end of the job releases it. A job that was killed
+  stops to report, and the server frees its lock in a minute.
+- A suite does not wait for another suite of the same process, or of a process that has started it. It goes on without
+  the lock, because the other one has it.
+- The lock needs the heartbeat, so `--pt-no-heartbeat` and `--pt-to-file` take no lock.
+- `upload()` without `start()` before it takes no lock: the tests are over there.
+- `perftrackerlib.lock.acquire(suite, 'suite', timeout_sec=600)` takes one more lock, or gives up after a time.
+
 ### The host that runs the suite
 
 ```
