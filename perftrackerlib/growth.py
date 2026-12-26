@@ -130,8 +130,8 @@ class ptStep:
     # The X value of its results, if it is not the size of the data: '8 clients'. The steps of a chart must have
     # different values. The size of the data belongs to the tag then, so that each size is a line of the chart
     x: str = ""
-    # Seconds before this step, None for the option --pause. A step that only reads leaves no work behind, so the next one
-    # can begin sooner. Metrics that arrive every 5 seconds can't tell apart steps that are close to each other
+    # Seconds before this step, None for the option --pause. After a step that leaves no work behind, the next one can
+    # begin sooner. Metrics that arrive every 5 seconds can't tell apart steps that are close to each other
     pause: Optional[float] = None
 
 
