@@ -5,7 +5,7 @@ from __future__ import print_function
 import re
 import sys
 
-__version__ = "0.18.0"
+__version__ = "0.19.0"
 __name__ = "perftrackerlib"
 
 
