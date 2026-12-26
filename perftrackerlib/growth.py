@@ -115,6 +115,8 @@ class ptResult:
     # 'below-100', 'above-100', and how far from it a point can be, in %. See ptTest. By default they are from ptStep
     expected: Optional[str] = None
     threshold: Optional[float] = None
+    # A point that is better than expected is a problem too
+    strict: Optional[bool] = None
 
 
 @dataclass
@@ -140,14 +142,19 @@ class ptStep:
     # The expected growth of its results that have none of their own, see ptResult. A threshold alone is for all of them
     expected: Optional[str] = None
     threshold: Optional[float] = None
+    # Also mark the points that are better than expected, of all its results that have no choice of their own
+    strict: Optional[bool] = None
 
     def growthOf(self, result):
-        """(expected, threshold) of a result of this step"""
+        """(expected, threshold, strict) of a result of this step"""
         expected = self.expected if result.expected is None else result.expected
-        if result.threshold is not None or expected is None:
-            return expected, result.threshold
+        if expected is None:
+            return None, result.threshold, bool(result.strict)
+        strict = bool(self.strict if result.strict is None else result.strict)
+        if result.threshold is not None:
+            return expected, result.threshold, strict
         # If the step has a growth too, then its threshold is only for this growth
-        return expected, self.threshold if self.expected in (None, expected) else None
+        return expected, self.threshold if self.expected in (None, expected) else None, strict
 
 
 class ptSizes:
@@ -487,7 +494,7 @@ class ptGrowthSuite:
             for test in tests:
                 for step in test.steps(self.options, size):
                     if step.expected is not None:  # a mistake must stop the suite here, and not after hours
-                        expectedGrowth(step.expected, step.threshold)
+                        expectedGrowth(step.expected, step.threshold, bool(step.strict))
                     steps.append((test, size, step))
                     for chart in step.charts:
                         categories.setdefault(tuple(chart), []).append(step.x or self._category(size))
@@ -561,7 +568,7 @@ class ptGrowthSuite:
 
     def _addResult(self, step, result, size, begin, end):
         self.failed += bool(result.errors)
-        expected, threshold = step.growthOf(result)
+        expected, threshold, strict = step.growthOf(result)
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
                                                  " ERRORS: %s" % result.errors if result.errors else ""))
         test = ptTest(
@@ -569,7 +576,8 @@ class ptGrowthSuite:
             scores=[result.score], less_better=result.less_better, errors=result.errors, loops=int(result.loops),
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
-            description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold)
+            description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold,
+            strict=strict)
         rank = self._ranks.get((result.group, result.tag))
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1

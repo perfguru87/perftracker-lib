@@ -358,25 +358,32 @@ _GROWTH_RE = re.compile(r'flat|linear-growing|linear-stick|zero|(below|above)-(-
 MAX_THRESHOLD = 1000
 
 
-def expectedGrowth(growth, threshold=None):
+def expectedGrowth(growth, threshold=None, strict=False):
     """
     Checks how the values of a chart are expected to change, and returns it as the server needs it. See ptTest
 
-        expectedGrowth('flat', 10)   # {'growth': 'flat', 'threshold': 10}
+        expectedGrowth('flat', 10)               # {'growth': 'flat', 'threshold': 10}
+        expectedGrowth('flat', 10, strict=True)  # {'growth': 'flat', 'threshold': 10, 'strict': True}
 
     Returns None if nothing is expected. Raises AssertionError if there is no such growth
     """
+    _check(isinstance(strict, bool), "strict must be True or False: %r" % (strict,))
     if growth is None:
         _check(threshold is None, "a threshold needs the expected growth, for example expected='flat'")
+        _check(not strict, "strict needs the expected growth, for example expected='flat'")
         return None
     _check(isinstance(growth, str) and _GROWTH_RE.fullmatch(growth),
            "expected must be flat, linear-growing, linear-stick, zero, below-X or above-X, where X is a number: %r" %
            (growth,))
+    result = {'growth': growth}
+    if strict:
+        result['strict'] = True
     if threshold is None:
-        return {'growth': growth}
+        return result
     _check(isinstance(threshold, (int, float)) and not isinstance(threshold, bool) and 0 <= threshold <= MAX_THRESHOLD,
            "threshold must be a number of percents from 0 to %d: %r" % (MAX_THRESHOLD, threshold))
-    return {'growth': growth, 'threshold': threshold}
+    result['threshold'] = threshold
+    return result
 
 
 class ptTest:
@@ -386,7 +393,7 @@ class ptTest:
                  loops=None, scores=None, deviations=None, category=None, metrics="loops/sec",
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
                  begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
-                 threshold=None):
+                 threshold=None, strict=False):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -418,10 +425,13 @@ class ptTest:
                       'below-100'      - all of them are 100 or less, the number can be any
                       'above-100'      - all of them are 100 or more
                       The server finds the level and the slope itself. The page of the job shows the allowed zone on the
-                      chart, marks the points out of it, and has the filter "Problems" for such charts. All the tests
+                      chart, marks the points out of it, and has the filter "Unexpected results" for them. All the tests
                       of a chart need the same value, a server that does not know it ignores it
         threshold   - how far from the expected value a point can be, in %. By default 20 for the first three, and 0
                       for a limit. 'zero' has no threshold
+        strict      - by default a point that is better than expected is fine: above the zone, or below it if
+                      less_better. True marks the points on both sides. 'zero', 'below-100' and 'above-100' are always
+                      checked as they are. An older server than 1.0.0-alpha.11 always marks both sides
 
         seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
         in the order of the numbers of their first tests. To choose another order, set it before addTest()
@@ -448,7 +458,7 @@ class ptTest:
         self.end = end if end else datetime.datetime.now()
         self.duration_sec = int(duration_sec)
         self.status = status
-        self.expected = expectedGrowth(expected, threshold)
+        self.expected = expectedGrowth(expected, threshold, strict)
 
         self._auto_end = end
         self._auto_begin = begin
