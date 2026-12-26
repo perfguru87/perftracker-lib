@@ -50,7 +50,10 @@ class ptOutput:
         output.stop()
     """
 
-    def __init__(self):
+    def __init__(self, redact=None):
+        """redact - a ptRedact: the chunks have no full paths of this computer, the terminal still has them"""
+        self._redact = redact
+        self._streams = {}      # {descriptor of the stream: ptRedactStream}
         self._pid = os.getpid()
         self._lock = threading.Lock()
         self._chunks = []       # not sent yet
@@ -125,6 +128,10 @@ class ptOutput:
                 ready = select.select(list(self._readers), [], [], 0 if stopping else POLL_SEC)[0]
             except (OSError, ValueError):
                 return
+            if not ready:
+                # Nothing more comes now, so the kept end of the output is not the beginning of a path
+                for fd, stream in list(self._streams.items()):
+                    self._add(STREAMS[fd], stream.flush())
             for read in ready:
                 try:
                     data = os.read(read, READ_BYTES)
@@ -136,9 +143,16 @@ class ptOutput:
                     continue
                 fd, decoder = self._readers[read]
                 self._pass(self._saved[fd], data)
-                self._add(STREAMS[fd], decoder.decode(data))
+                self._add(STREAMS[fd], self._clean(fd, decoder.decode(data)))
             if stopping and not ready or not self._readers:
                 return
+
+    def _clean(self, fd, text):
+        if not self._redact:
+            return text
+        if fd not in self._streams:
+            self._streams[fd] = self._redact.stream()
+        return self._streams[fd].feed(text)
 
     @staticmethod
     def _pass(fd, data):

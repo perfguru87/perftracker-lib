@@ -23,6 +23,7 @@ from perftrackerlib.client import MAX_TEXT_LEN, ptArtifact, ptComponent, ptHost,
 from perftrackerlib.client import ptRuntimeException, ptServer
 from perftrackerlib.client import ptSuite, ptTest, ptVM, get_timestamp_from_datetime, pt_float
 from perftrackerlib.helpers.ptshell import Hw
+from perftrackerlib.redact import ptRedact
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -92,6 +93,33 @@ class ClientTest(unittest.TestCase):
         self.assertEqual((form['filename'], form['description'], form['mime'], form['inline'], form['compression']),
                          (b'server.log', b'Log of the server', b'text/plain', b'True', b'True'))
         self.assertEqual(json.loads(form['linked_uuids']), [str(self.suite.uuid)])
+
+    def test_paths_of_this_computer_are_hidden(self):
+        root = ptRedact._checkout(os.getcwd()) or os.getcwd()
+        name, home = os.path.basename(root), os.path.expanduser('~')
+        text = 'open %s/k6/a.js\nsaved %s/.cache/b.log\n' % (root, home)
+        for suite, expected in ((self.suite, 'open %s/k6/a.js\nsaved ~/.cache/b.log\n' % name),
+                                (self.new_suite(redact_paths=False), text)):
+            del self.server.requests[:]
+            suite.cmdline = 'run.py --work %s/target' % root
+            suite.addTest(ptTest('read', scores=[1], cmdline='k6 run %s/k6/a.js' % root, description='in ' + home))
+            job = json.loads(suite.toJson())
+            got = (job['cmdline'], job['tests'][0]['cmdline'], job['tests'][0]['description'])
+            suite.attachFile(self.file('server.log', text), 'from %s/logs' % root)
+            suite.attachFile(self.file('data.bin', text), mime='application/octet-stream')
+            (_, log), (_, binary) = self.uploaded_files()
+            self.assertEqual(bz2.decompress(log['file']).decode(), expected)
+            self.assertEqual(bz2.decompress(binary['file']).decode(), text)  # not a text: as it is
+            if suite is self.suite:
+                self.assertEqual(got, ('run.py --work %s/target' % name, 'k6 run %s/k6/a.js' % name, 'in ~'))
+                self.assertEqual(log['description'].decode(), 'from %s/logs' % name)
+                # More paths
+                suite.redact.add('/mnt/data/john', 'data')
+                suite.job_title = 'on /mnt/data/john/disk'
+                self.assertEqual(json.loads(suite.toJson())['job_title'], 'on data/disk')
+            else:
+                self.assertIn(root, got[0] + got[1])
+                self.assertIsNone(suite.redact)
 
     def test_attach_the_same_name_again(self):
         self.suite.attachFile(self.file('server.log', 'line 1'))
@@ -563,6 +591,14 @@ class ClientTest(unittest.TestCase):
         loaded = self.new_suite()
         loaded.initFromJson(json.loads(suite.toJson()))
         self.assertEqual([t.expected for t in loaded.tests], sent)
+
+        test = ptTest('t', expected='flat', threshold=5, strict=True)
+        self.assertEqual(test.expected, {'growth': 'flat', 'threshold': 5, 'strict': True})
+        self.assertEqual(ptTest('t', expected='flat', strict=False).expected, {'growth': 'flat'})
+        for fields, message in (({'strict': True}, 'strict needs'),
+                                ({'expected': 'flat', 'strict': 1}, 'strict must be')):
+            with self.assertRaisesRegex(AssertionError, message):
+                ptTest('t', **fields)
 
         for growth, threshold, message in (
                 ('linear', None, 'expected must be'), ('below', None, 'expected must be'), ('below-x', 1, 'must be'),

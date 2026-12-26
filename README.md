@@ -240,6 +240,30 @@ k6 = ptK6("/tmp/results", scripts_dir="k6", on_start=suite.reportCommand, on_log
 suite.run(tests, logs=logs)
 ```
 
+### Full paths of your computer
+
+A full path tells the name of the user and where they keep the sources, and a job can be exported and shown to other
+people. So the library hides the full paths in everything that it sends to the server or writes with `--pt-to-file`:
+the job and its tests, the heartbeats, the live output, and the attached text files such as logs.
+
+- The folder of the git checkout that the suite runs in becomes its own name. Without a checkout it is the current
+  folder
+- The home folder becomes `~`
+
+```
+/home/john/src/product/tests/perf/k6/create.js  ->  product/tests/perf/k6/create.js
+/home/john/.cache/tool/tool.log                 ->  ~/.cache/tool/tool.log
+```
+
+The terminal and the files on the disk keep the full paths. Attached files that are not texts are sent as they are.
+
+```python
+suite.redact.add('/mnt/data/john', 'data')    # one more path
+suite = ptSuite(..., redact_paths=False)      # send the paths as they are, the same as --pt-keep-paths
+```
+
+Only paths are hidden. The name of the user in another place, for example in the output of `ls -l`, stays.
+
 ### Long texts
 
 The server stores up to 1024 characters of a command line and of a test description. The library cuts longer ones, so
@@ -374,7 +398,8 @@ See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that t
 ### Say how the values should grow, to find bad charts
 
 A test can say which shape its chart should have. The page of the job then shows the allowed zone on the chart, marks the
-points out of it, and lists such charts under the filter `Problems`:
+points out of it, and lists such charts under the filter
+`Unexpected results`:
 
 ```
 suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metrics="ms", expected="flat", threshold=10))
@@ -392,9 +417,13 @@ suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metr
 - The server finds the level and the slope from the points, there is no need to know them. It uses medians, so some bad points
   do not move the zone.
 - `threshold` is how far from the expected value a point can be, in percents of this value.
-- Both sides count. A point of a flat chart that is much better than the other ones is also a problem.
-- In a growth suite, `ptStep(..., expected="flat", threshold=10)` is for all results of the step, and
-  `ptResult(..., expected="zero")` is for one of them. `ptStep(..., threshold=10)` alone changes only the threshold.
+- A point that is better than expected is fine: above the zone if higher is better, below it with `less_better=True`. Set
+  `strict=True` to mark the points on both sides, for example if a much faster search means that it has found nothing. `zero`,
+  `below-X` and `above-X` are always checked as they are. It needs PerfTracker 1.0.0-alpha.11, an older server always marks both
+  sides.
+- In a growth suite, `ptStep(..., expected="flat", threshold=10, strict=True)` is for all results of the step, and
+  `ptResult(..., expected="zero")` is for one of them. `ptStep(..., threshold=10)` alone changes only the threshold,
+  and `strict=False` of a result switches off the one of its step.
 - The type of a chart is a decision about the tested system, so leave it out if you don't know what to expect.
 - All tests of one line of a chart need the same values. The server uses the ones of the latest test.
 - It does not change the status and the errors of the tests, and the exit code of the suite.

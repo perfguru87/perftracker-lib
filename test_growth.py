@@ -176,6 +176,13 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(sent({'threshold': 5}, {'expected': 'flat'}), {'growth': 'flat', 'threshold': 5})
         # 5% is for the flat results of the step
         self.assertEqual(sent({'expected': 'flat', 'threshold': 5}, {'expected': 'below-10'}), {'growth': 'below-10'})
+        # The step is strict for all its results, a result can have its own choice
+        strict = {'growth': 'flat', 'strict': True}
+        self.assertEqual(sent({'expected': 'flat', 'strict': True}, {}), strict)
+        self.assertEqual(sent({'strict': True}, {'expected': 'flat'}), strict)
+        self.assertEqual(sent({'expected': 'flat'}, {'strict': True}), strict)
+        self.assertEqual(sent({'expected': 'flat', 'strict': True}, {'strict': False}), {'growth': 'flat'})
+        self.assertIsNone(sent({'strict': True}, {}))
         # A mistake stops the suite before its first test
         self.log.clear()
         with self.assertRaisesRegex(AssertionError, 'expected must be'):

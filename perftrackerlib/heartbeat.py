@@ -197,7 +197,7 @@ class ptHeartbeat:
         self._send(suite, RUNNING)
         if not self._stopped.is_set():
             if suite._live_output:
-                output = ptOutput()
+                output = ptOutput(redact=suite.redact)
                 output.on_output = self._wakeOutput
                 if output.start():
                     self.output = output
