@@ -9,6 +9,7 @@ Reports to the perftracker server that a job is running, its progress, and how i
 - an unhandled exception ends the job as 'ABORTED'
 - Ctrl+C, SIGTERM and SIGHUP end the job as 'CANCELLED'. If the suite handles the signal and starts another test
   (ptTest.execute() or ptSuite.setCurrentTest()), then it goes on, and the signal is forgotten
+- a user can stop the job in PerfTracker: the answer to a heartbeat says it, and the process ends, see _stop_process()
 - a normal exit of the process, or ptSuite.complete(), ends the job as 'COMPLETED', or as 'ABORTED' if the suite has not
   uploaded any results
 
@@ -21,11 +22,14 @@ __author__ = "perfguru87@gmail.com"
 __copyright__ = "Copyright 2026, The PerfTracker project"
 __license__ = "MIT"
 
+import _thread
 import atexit
 import contextlib
+import glob
 import logging
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -44,6 +48,9 @@ RESULTS_DELAY_SEC = 0.5
 TIMEOUT_SEC = 4
 # Delays the exit of the suite if the server is down
 FINAL_TIMEOUT_SEC = 3
+# The suite that a user stops in PerfTracker has this time to clean up, then the process is ended by force
+STOP_GRACE_SEC = 60
+STOP_EXIT_CODE = 130  # the same as after Ctrl+C in a shell
 # The requests with the output of the process in a row, the rest waits for the next turn
 OUTPUT_REQUESTS = 4
 FINAL_OUTPUT_REQUESTS = 40
@@ -63,6 +70,10 @@ _hooks_installed = False
 _signals_hooked = False
 # Why this process is going to exit: (status, message), None if the suite just ends
 _exit_reason = None
+# A user has stopped a job of this process in PerfTracker. It can't be undone, unlike a signal
+_is_stopping = False
+# Not empty after the suite was interrupted with SIGTERM because of the stop
+_exit_interrupted = []
 # The tests that run now inside executing(), the latest one last
 _executing = []
 
@@ -95,7 +106,7 @@ def executingTest():
 def testStarts():
     """The suite starts a test, so a signal that it has got before has not stopped it"""
     global _exit_reason
-    if _exit_reason and _exit_reason[0] == CANCELLED:
+    if _exit_reason and _exit_reason[0] == CANCELLED and not _is_stopping:
         _exit_reason = None
 
 
@@ -289,15 +300,120 @@ class ptHeartbeat:
                 return
             response.raise_for_status()
             self._warned = False
+            stop = self._get_stop(response)
         except Exception as e:
             if not self._warned:
                 logging.warning("can't report the job status to perftracker: %s" % str(e))
             self._warned = True
+            return
+        if stop and not self._stopped.is_set():
+            _stop_process(self, stop)
+
+    @staticmethod
+    def _get_stop(response):
+        """Returns the reason if a user has stopped the job in PerfTracker, or None"""
+        try:
+            stop = response.json().get('stop')
+        except (ValueError, AttributeError):
+            return None
+        if not stop:
+            return None
+        by = stop.get('by') if isinstance(stop, dict) else None
+        return 'Stopped by %s in PerfTracker' % by if by else 'Stopped in PerfTracker'
 
 
 def _finish_all():
     for heartbeat in list(_heartbeats):
         heartbeat.finish()
+
+
+def _stop_process(heartbeat, reason):
+    """
+    Ends this process, because a user has stopped its job in PerfTracker.
+
+    The main thread gets KeyboardInterrupt as after Ctrl+C, so the suite can clean up: stop its containers, remove its
+    files. If the process is still there after STOP_GRACE_SEC, then it is ended by force
+    """
+    global _is_stopping, _exit_reason
+    if _is_stopping:
+        return  # the server repeats it in every answer
+    _is_stopping = True
+    _exit_reason = (CANCELLED, reason)
+    logging.warning("%s: the suite ends" % reason)
+    children = [pid for pid, group in _get_children() if group == os.getpgrp()] if hasattr(os, 'getpgrp') else []
+    threading.Thread(target=_force_end, args=(heartbeat,), name="pt-stop", daemon=True).start()
+    _interrupt(children)
+
+
+def _interrupt(children):
+    if not hasattr(signal, 'pthread_kill'):
+        _thread.interrupt_main()
+        return
+    # A signal to the main thread, and not to the process: it also ends a sleep, or a wait for another process, there.
+    # A shell starts its background jobs with SIGINT ignored, SIGTERM does the same there, see _hook_signal()
+    signum = signal.SIGINT
+    if signal.getsignal(signum) in (signal.SIG_IGN, None):
+        signum = signal.SIGTERM
+        if not _signals_hooked or signal.getsignal(signum) in (signal.SIG_IGN, None):
+            return  # only the end by force is left
+    # The commands that the suite runs get it too, as after Ctrl+C in a terminal: the load must not outlive the job
+    _kill(children, signum)
+    signal.pthread_kill(threading.main_thread().ident, signum)
+
+
+def _get_children():
+    """Returns [(pid, process group)] of all processes that this process has started, and of their children"""
+    try:
+        out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,pgid='], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=5).stdout
+        rows = [[int(n) for n in line.split()] for line in out.splitlines()]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        rows = _read_proc()  # a small container has no ps
+    found, parents = [], {os.getpid()}
+    while parents:
+        level = [(pid, group) for pid, parent, group in rows if parent in parents]
+        found += level
+        parents = {pid for pid, _ in level}
+    return found
+
+
+def _read_proc():
+    rows = []
+    for path in glob.glob('/proc/[0-9]*/stat'):
+        try:
+            with open(path, errors='replace') as f:
+                # pid (name) state ppid pgrp ..., the name can have spaces and brackets
+                pid, rest = f.read().split(' ', 1)
+            _, parent, group = rest.rsplit(')', 1)[1].split()[:3]
+            rows.append([int(pid), int(parent), int(group)])
+        except (OSError, ValueError):
+            pass  # it has just ended
+    return rows
+
+
+def _kill(pids, signum):
+    for pid in pids:
+        try:
+            os.kill(pid, signum)
+        except OSError:
+            pass  # it has already ended, or it is of another user
+
+
+def _force_end(heartbeat):
+    time.sleep(STOP_GRACE_SEC)
+    # A process that goes on with other work after the end of this job is not touched
+    if heartbeat._finished:
+        return
+    logging.error("the suite has not ended in %s seconds after the stop, it is ended by force" % STOP_GRACE_SEC)
+    try:
+        if hasattr(signal, 'SIGKILL'):
+            children = [pid for pid, _ in _get_children()]
+            _kill(children, signal.SIGTERM)
+            time.sleep(2)
+            _kill(children, signal.SIGKILL)
+        _finish_all()
+    finally:
+        os._exit(STOP_EXIT_CODE)
 
 
 def _install_hooks():
@@ -339,11 +455,15 @@ def _hook_signal(signum):
 
     def _handler(num, frame):
         global _exit_reason
-        _exit_reason = (CANCELLED, signal.Signals(num).name)
+        if not _is_stopping:
+            _exit_reason = (CANCELLED, signal.Signals(num).name)
         if callable(previous):
             # The suite, or Python in case of Ctrl+C, decides what to do. If it exits, then the job is cancelled
             previous(num, frame)
             return
+        if _is_stopping and not _exit_interrupted:
+            _exit_interrupted.append(True)
+            raise KeyboardInterrupt  # see _interrupt(). The next signal ends the process at once
         _finish_all()
         # Die of the signal, as without this handler
         signal.signal(num, signal.SIG_DFL)

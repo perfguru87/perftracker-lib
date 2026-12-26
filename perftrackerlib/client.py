@@ -1014,6 +1014,7 @@ class ptSuite:
             'progress_total': total,
             'eta': eta_sec,
             'current_test': self._current_test or pt_heartbeat.executingTest(),
+            'can_stop': True,  # see ptHeartbeat: the answer can tell to stop the job
         }
 
     def addNode(self, node):

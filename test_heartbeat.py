@@ -39,7 +39,8 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path.endswith('/heartbeat'):
             self.server.heartbeats.append((self.path, data))
-            self._answer(self.server.heartbeat_code, {})
+            stop = self.server.stop if len(self.server.heartbeats) > 1 else None
+            self._answer(self.server.heartbeat_code, {'stop': stop} if stop else {})
         elif self.path.endswith('/lock'):
             self.server.locks.append((self.path, data))
             # The answers in turn, the last one repeats. None: a server without locks
@@ -80,6 +81,7 @@ class HeartbeatTest(unittest.TestCase):
         self.server.patches, self.server.patch_code, self.server.patch_delay = [], 200, 0
         self.server.outputs, self.server.output_code, self.server.output_answer = [], 200, {}
         self.server.locks, self.server.unlocks, self.server.lock_answers = [], [], []
+        self.server.stop = None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -597,6 +599,132 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(self.run_suite(self.LOCK + code), 0)
         self.assertIn('got False', self.output)
         self.assertEqual(len(self.server.unlocks), 1)
+
+    # A user stops the job in PerfTracker
+
+    def stop_in_perftracker(self, code, by='admin'):
+        """The server tells to stop from the second heartbeat. Returns (exit code, seconds)"""
+        self.server.stop = {'by': by}
+        begin = time.monotonic()
+        process = self.start("from perftrackerlib import heartbeat; heartbeat.INTERVAL_SEC = 1; "
+                             "heartbeat.STOP_GRACE_SEC = 3\n" + textwrap.dedent(code))
+        self.output = process.communicate(timeout=30)[0]
+        return process.returncode, time.monotonic() - begin
+
+    def check_stopped(self):
+        final = [r for r in self.reports() if r['status'] != 'RUNNING']
+        self.assertEqual([(r['status'], r['status_msg']) for r in final],
+                         [('CANCELLED', 'Stopped by admin in PerfTracker')], self.output)
+
+    def test_stop_interrupts_the_suite(self):
+        for work in ("time.sleep(25)", "import subprocess; subprocess.run(['sleep', '25'])",
+                     "threading.Event().wait(25)", "ptTest('a').execute('sleep 25')"):
+            with self.subTest(work=work):
+                self.server.heartbeats.clear()
+                code, seconds = self.stop_in_perftracker("""
+                    import threading
+                    suite.start()
+                    try:
+                        %s
+                    finally:
+                        print('cleaned up')
+                """ % work)
+                self.assertEqual(code, -signal.SIGINT, self.output)
+                self.assertLess(seconds, 10)
+                self.assertIn('cleaned up', self.output)
+                self.check_stopped()
+        self.assertTrue(self.server.heartbeats[0][1]['can_stop'])
+
+    def test_forced_stop_ends_the_commands_too(self):
+        # A command that ignores the signals of the stop, in a session of its own
+        code, _ = self.stop_in_perftracker("""
+            import subprocess
+            child = subprocess.Popen([sys.executable, '-c', 'import signal, time; '
+                                      'signal.signal(signal.SIGINT, signal.SIG_IGN); '
+                                      'signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(25)'],
+                                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print('child %d.' % child.pid)
+            suite.start()
+            while True:
+                try:
+                    time.sleep(25)
+                except KeyboardInterrupt:
+                    pass
+        """)
+        self.assertEqual(code, 130, self.output)
+        pid = int(self.output.split('child ')[1].split('.')[0])
+        time.sleep(0.5)
+        self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+        self.check_stopped()
+
+    def test_children_without_ps(self):
+        from perftrackerlib import heartbeat
+        with subprocess.Popen(['sleep', '25']) as child:
+            try:
+                self.assertIn((child.pid, os.getpgrp()), heartbeat._get_children())
+                if os.path.exists('/proc/self/stat'):
+                    self.assertIn([child.pid, os.getpid(), os.getpgrp()], heartbeat._read_proc())
+            finally:
+                child.kill()
+
+    def test_stop_when_sigint_is_ignored(self):
+        # As in a background job of a shell
+        code, _ = self.stop_in_perftracker("""
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            suite.start()
+            try:
+                time.sleep(25)
+            finally:
+                print('cleaned up')
+        """)
+        self.assertNotEqual(code, 0)
+        self.assertIn('cleaned up', self.output)
+        self.check_stopped()
+
+    def test_stop_of_a_suite_that_goes_on(self):
+        code, seconds = self.stop_in_perftracker("""
+            suite.start()
+            while True:
+                try:
+                    suite.setCurrentTest('next')
+                    time.sleep(0.2)
+                except KeyboardInterrupt:
+                    print('no')
+        """)
+        self.assertEqual(code, 130, self.output)
+        self.assertLess(seconds, 15)
+        self.check_stopped()
+
+    def test_stop_when_both_signals_are_ignored(self):
+        code, _ = self.stop_in_perftracker("""
+            for s in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(s, signal.SIG_IGN)
+            suite.start()
+            time.sleep(25)
+        """)
+        self.assertEqual(code, 130, self.output)
+        self.check_stopped()
+
+    def test_stop_while_the_suite_waits_for_a_lock(self):
+        self.server.lock_answers = [self.HELD]
+        code, _ = self.stop_in_perftracker("suite.start(); print('started')")
+        self.assertEqual(code, -signal.SIGINT, self.output)
+        self.assertNotIn('started', self.output)
+        self.assertEqual(self.server.heartbeats[-1][1]['status'], 'CANCELLED')
+
+    def test_process_goes_on_after_the_end_of_the_stopped_job(self):
+        code, _ = self.stop_in_perftracker("""
+            suite.start()
+            try:
+                time.sleep(25)
+            except KeyboardInterrupt:
+                suite.cancel('Stopped by admin in PerfTracker')
+            time.sleep(4)
+            print('other work')
+        """)
+        self.assertEqual(code, 0, self.output)
+        self.assertIn('other work', self.output)
+        self.check_stopped()
 
 
 if __name__ == '__main__':
