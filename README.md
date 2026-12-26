@@ -47,7 +47,17 @@ So the 'Jobs' page shows which jobs are running, their progress and the remainin
 | Stale | no heartbeats for 15 seconds: the process is frozen or killed with SIGKILL, or the network is down |
 | Completed | the process has exited, or `suite.complete()` |
 | Aborted | an unhandled exception, an exit without uploaded results, or `suite.abort("reason")` |
-| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or `suite.cancel("reason")`. A suite that handles the signal and starts another test goes on, and the signal is forgotten |
+| Cancelled | Ctrl+C, SIGTERM, SIGHUP, or a stop in PerfTracker, `suite.cancel("reason")`. A suite that handles the signal and starts another test goes on, and the signal is forgotten |
+
+A user can stop a running job on its page in PerfTracker (from 1.0.0-alpha.7): `Actions`, `Stop`. The library gets it with the
+answer to the next heartbeat, in 5 seconds or less, and ends the process:
+
+- The main thread gets `KeyboardInterrupt`, and the commands that the suite runs get SIGINT, as after Ctrl+C in a terminal, so
+  `finally` and `with` clean up. The job is Cancelled, with the
+  name of the user
+- If the process has not ended in 60 seconds, e.g. because the suite catches `KeyboardInterrupt` and goes on, it is ended by
+  force with the exit code 130, together with the processes that it has started
+- All suites of the process end, not only the one that was stopped
 
 Tell the library the amount of work to see the progress and the remaining time. The units can be any:
 
