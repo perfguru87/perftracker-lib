@@ -359,7 +359,7 @@ metrics = ptRunMetrics(..., run_dashboard=suite.addDashboard(dashboard))  # or w
 - The user can collapse every row. `ptRow(..., collapsed=True)` is collapsed from the beginning
 - Without `rows`, there is one row with the requests of k6. `rows=[]` is no row
 - The links of the job and of its tests lead to this version. If the server does not take it, they lead to `perf-run`
-- It needs a server since 1.0.0-alpha.13. An older one has no link to it next to the environment of a job
+- The dashboard `perf-results`, the link `Results` at the top, needs a server since 1.0.0-alpha.13
 
 ### Bring the dashboard of your product
 
