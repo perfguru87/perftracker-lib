@@ -108,19 +108,21 @@ class MetricsTest(unittest.TestCase):
         sampler.return_value.stop.assert_called_once_with()
         self.assertRegex(self.server.lines[0],
                          r'^perf_run{run="11111111",suite="my suite",title="My job \(11111111\)"} 1 \d+$')
-        self.assertEqual(list(self.suite.links), ['Grafana: whole run', 'Grafana: my product'])
-        self.assertEqual(self.link(self.suite.links['Grafana: whole run'])[0], '/d/perf-run')
+        self.assertEqual(list(self.suite.links), ['Grafana: whole run', 'Grafana: environment', 'Grafana: my product'])
+        for title in ('Grafana: whole run', 'Grafana: environment'):
+            self.assertEqual(self.link(self.suite.links[title])[0], '/d/perf-run')
         path, query = self.link(self.suite.links['Grafana: my product'])
         self.assertEqual((path, query['var-run']), ('/d/my-product', '11111111'))
         self.assertGreater(int(query['to']), int(query['from']))
 
     def test_own_dashboard(self):
-        """The job has its link from addDashboard(), so there is no second one. The tests lead to it too."""
+        """The links of the job and of its tests lead to the own version of the suite."""
         metrics = self.metrics(run_dashboard='perf-run-my')
         with mock.patch('perftrackerlib.metrics.host.ptHostSampler'):
             metrics.start()
         self.assertIn('dashboard="perf-run-my"', self.server.lines[0])
-        self.assertEqual(self.suite.links, {})
+        self.assertEqual({title: self.link(url)[0] for title, url in self.suite.links.items()}, {
+            'Grafana: whole run': '/d/perf-run-my', 'Grafana: environment': '/d/perf-run-my'})
         test = ptTest('Search', metrics='ms', scores=[1], begin=BEGIN, end=END)
         metrics.addTest(test, 'Search', 1000)
         self.assertEqual(self.link(test.links['Grafana: this test'])[0], '/d/perf-run-my')

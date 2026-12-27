@@ -41,6 +41,8 @@ RESULTS_DASHBOARD = 'perf-results'
 # The whole run over time, a link of the job. And the same dashboard at the time of one test, a link of the test
 RUN_LINK = 'Grafana: whole run'
 TEST_LINK = 'Grafana: this test'
+# The server shows this link of a job next to its environment. Before 1.0.0-alpha.13 it knows no other one
+ENV_LINK = 'Grafana: environment'
 # The server shows a link of a test with this name as an icon of the chart. Older servers know only
 # 'Grafana chart', so update the server first. The X axis is the size of the data, or the own X value of the tests
 CHART_LINK = 'Grafana: this chart by data size'
@@ -97,12 +99,10 @@ class ptRunMetrics:
         if not self.victoria:
             return
         labels = {'suite': self._suite.suite_name, 'title': '%s (%s)' % (self._suite.job_title, self.run_id)}
-        if self._run_dashboard == RUN_DASHBOARD:
-            self._dashboards = {RUN_LINK: RUN_DASHBOARD}
-        else:
-            # The job has a link to it already, from suite.addDashboard(). The other dashboards find it by this label
-            self._dashboards = {}
+        if self._run_dashboard != RUN_DASHBOARD:
+            # The other dashboards find the own version of the suite by this label
             labels['dashboard'] = self._run_dashboard
+        self._dashboards = {RUN_LINK: self._run_dashboard, ENV_LINK: self._run_dashboard}
         self._dashboards.update(dashboards or {})
         self.victoria.send('perf_run', 1, labels, self._now())
         self._sendLimits()
