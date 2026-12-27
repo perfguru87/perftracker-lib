@@ -245,6 +245,7 @@ class ptGrowthSuite:
         self._quick = quick or {}
         self._disk_path = disk_path
         self._dashboards = {}
+        self._run_dashboard = None
         self._metrics = None
         self._after_round = None
         self._problems = None
@@ -357,6 +358,14 @@ class ptGrowthSuite:
         self._dashboards = dashboards or {}
         return node
 
+    def setRunDashboard(self, dashboard):
+        """
+        The own version of the main dashboard, with the rows of this suite: the answer of
+        perftrackerlib.metrics.dashboards.runDashboard(). Call it before run(), which sends it to the server. If the
+        server does not take it, then the links of the job lead to the main dashboard without these rows
+        """
+        self._run_dashboard = dashboard
+
     def run(self, tests, after_round=None, problems=None, logs=None, start=0, volume=None):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
@@ -380,8 +389,10 @@ class ptGrowthSuite:
         self._logs = logs
         self._volume = volume
         self._volume_steps, self._volume_due = 0, 0
+        own = self._run_dashboard if self.options.metrics_url else None
         self._metrics = ptRunMetrics(self.suite, self.options.metrics_url, self.options.grafana_url,
-                                     disk_path=self._disk_path)
+                                     disk_path=self._disk_path,
+                                     run_dashboard=self.suite.addDashboard(own) if own else None)
         self._metrics.start(self._dashboards)
         try:
             return self._run(tests, start)

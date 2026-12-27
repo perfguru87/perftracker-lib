@@ -17,6 +17,7 @@ import requests
 
 from perftrackerlib.client import ptSuite, ptTest, ptVM
 from perftrackerlib.metrics import run, usage
+from perftrackerlib.metrics.dashboards import ROW_TITLES, STICKY, ptChart, ptRow, runDashboard
 from perftrackerlib.metrics.run import chartTitle
 from perftrackerlib.metrics.host import ptHostSampler
 from perftrackerlib.metrics.victoria import ptVictoriaMetrics
@@ -107,14 +108,69 @@ class MetricsTest(unittest.TestCase):
         sampler.return_value.stop.assert_called_once_with()
         self.assertRegex(self.server.lines[0],
                          r'^perf_run{run="11111111",suite="my suite",title="My job \(11111111\)"} 1 \d+$')
-        self.assertEqual(list(self.suite.links), ['Grafana: whole run', 'Grafana: environment', 'Grafana: my product'])
-        self.assertEqual(self.link(self.suite.links['Grafana: environment'])[0], '/d/perf-env')
+        self.assertEqual(list(self.suite.links), ['Grafana: whole run', 'Grafana: my product'])
+        self.assertEqual(self.link(self.suite.links['Grafana: whole run'])[0], '/d/perf-run')
         path, query = self.link(self.suite.links['Grafana: my product'])
         self.assertEqual((path, query['var-run']), ('/d/my-product', '11111111'))
         self.assertGreater(int(query['to']), int(query['from']))
 
+    def test_own_dashboard(self):
+        """The job has its link from addDashboard(), so there is no second one. The tests lead to it too."""
+        metrics = self.metrics(run_dashboard='perf-run-my')
+        with mock.patch('perftrackerlib.metrics.host.ptHostSampler'):
+            metrics.start()
+        self.assertIn('dashboard="perf-run-my"', self.server.lines[0])
+        self.assertEqual(self.suite.links, {})
+        test = ptTest('Search', metrics='ms', scores=[1], begin=BEGIN, end=END)
+        metrics.addTest(test, 'Search', 1000)
+        self.assertEqual(self.link(test.links['Grafana: this test'])[0], '/d/perf-run-my')
+
+    # runDashboard
+
+    def rows(self, dashboard):
+        """{title of a row: the titles of its panels}"""
+        found, title = {}, None
+        for panel in dashboard['panels']:
+            if panel['type'] == 'row':
+                title = panel['title']
+                found[title] = [inner['title'] for inner in panel['panels']]
+            else:
+                found[title].append(panel['title'])
+        return found
+
+    def test_dashboard(self):
+        board = runDashboard()
+        rows = self.rows(board)
+        self.assertEqual(list(rows), ['Saturation', 'Load', *ROW_TITLES.values()])
+        self.assertEqual(rows['Server'], ['CPU, cores', 'Memory', 'Disk requests', 'Disk traffic', 'Network'])
+        self.assertEqual([p['title'][:10] for p in board['panels'] if p['id'] == STICKY], ['Saturation'])
+        self.assertEqual([(a['name'], a['enable']) for a in board['annotations']['list']], [('Steps', True)])
+
+    def test_dashboard_of_a_suite(self):
+        rows = [ptRow('A', [ptChart('one', {'x': '1', 'y': '2'}, 'ms', right={'y': 'short'}, colors={'x': 'red'}),
+                            ptChart('two', {'x': '1'})]),
+                ptRow('B', [ptChart('three', {'x': '1'}, width=24)], collapsed=True)]
+        board = runDashboard('perf-run-my', 'My', rows, hide=['perftracker', 'host'], links={'My product': 'my'},
+                             titles={'server': 'Gears server'})
+        found = self.rows(board)
+        self.assertEqual(list(found), ['Saturation', 'A', 'B', 'Gears server', 'Database', 'Test Client', 'PostgreSQL'])
+        self.assertEqual((found['A'], found['B']), (['one', 'two'], ['three']))
+        self.assertEqual(board['links'][0]['url'], '/grafana/d/my?var-run=$run&${comparison:queryparam}')
+        one = next(panel for panel in board['panels'] if panel['title'] == 'one')
+        self.assertEqual([o['matcher']['options'] for o in one['fieldConfig']['overrides']], ['y', 'x'])
+        # No panel is on another one, and all have their own number
+        panels = [inner for panel in board['panels'] for inner in [panel, *panel.get('panels', [])]]
+        cells = [(x, y) for p in panels for g in [p['gridPos']]
+                 for x in range(g['x'], g['x'] + g['w']) for y in range(g['y'], g['y'] + g['h'])]
+        self.assertEqual(len(cells), len(set(cells)))
+        self.assertLess(max(x for x, y in cells), 24)
+        self.assertEqual(len(panels), len({panel['id'] for panel in panels}))
+        self.assertEqual(list(self.rows(runDashboard(rows=[], hide=list(ROW_TITLES)))), ['Saturation'])
+        with self.assertRaisesRegex(ValueError, 'unknown rows: hosts'):
+            runDashboard(hide=['hosts'])
+
     def test_limits_of_the_nodes(self):
-        """The dashboard of the environment shows the load as a part of them."""
+        """The main dashboard shows the load as a part of them."""
         machine = self.suite.addNode(ptVM('colima', cpus=16, ram_gb=32))
         machine.addNode(ptVM('my_perf_database', virt_type='Docker container', validate=False, cpus=8, ram_mb=2048,
                              disk_iops=12000, disk_mbps=290))

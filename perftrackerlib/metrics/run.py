@@ -31,15 +31,13 @@ import time
 from urllib.parse import urlencode
 
 from perftrackerlib.metrics import usage
+from perftrackerlib.metrics.dashboards import RUN_DASHBOARD
 from perftrackerlib.metrics.victoria import ptVictoriaMetrics
 
-# The dashboards of the perftracker server: the whole run over time, and one chart with the size as the X axis
-RUN_DASHBOARD = 'perf-run'
+# The dashboards of the perftracker server: the whole run over time is RUN_DASHBOARD, a suite can have its own version
+# of it. The others are one chart with the size as the X axis, and all results of a job
 CHART_DASHBOARD = 'perf-chart'
-# The load of each node of the environment and the used part of its limits. The server shows this link of a job next
-# to its environment
-ENV_DASHBOARD = 'perf-env'
-ENV_LINK = 'Grafana: environment'
+RESULTS_DASHBOARD = 'perf-results'
 # The whole run over time, a link of the job. And the same dashboard at the time of one test, a link of the test
 RUN_LINK = 'Grafana: whole run'
 TEST_LINK = 'Grafana: this test'
@@ -67,7 +65,7 @@ def chartTitle(tag, line):
 
 
 class ptRunMetrics:
-    def __init__(self, suite, metrics_url, grafana_url, containers=None, disk_path=None):
+    def __init__(self, suite, metrics_url, grafana_url, containers=None, disk_path=None, run_dashboard=None):
         """
         Create it after suite.handleOptions(), because the options can change the uuid of the job.
 
@@ -75,6 +73,8 @@ class ptRunMetrics:
         grafana_url - for the links: 'http://localhost:8032/grafana'
         containers  - see usage.charts(). The dashboard of the whole run knows only the default ones
         disk_path   - see ptHostSampler
+        run_dashboard - the uid of the own version of the main dashboard, see dashboards.runDashboard(). It must be the
+                      answer of suite.addDashboard(). By default the links lead to the one of the server
         """
         self.run_id = str(suite.uuid)[:8]
         self.victoria = ptVictoriaMetrics(metrics_url, {'run': self.run_id}) if metrics_url else None
@@ -82,6 +82,7 @@ class ptRunMetrics:
         self._grafana_url = (grafana_url or '').rstrip('/')
         self._containers = containers
         self._disk_path = disk_path
+        self._run_dashboard = run_dashboard or RUN_DASHBOARD
         self._sampler = None
         self._dashboards = {}
         self._steps = []
@@ -95,10 +96,15 @@ class ptRunMetrics:
         """
         if not self.victoria:
             return
-        self._dashboards = {RUN_LINK: RUN_DASHBOARD, ENV_LINK: ENV_DASHBOARD}
+        labels = {'suite': self._suite.suite_name, 'title': '%s (%s)' % (self._suite.job_title, self.run_id)}
+        if self._run_dashboard == RUN_DASHBOARD:
+            self._dashboards = {RUN_LINK: RUN_DASHBOARD}
+        else:
+            # The job has a link to it already, from suite.addDashboard(). The other dashboards find it by this label
+            self._dashboards = {}
+            labels['dashboard'] = self._run_dashboard
         self._dashboards.update(dashboards or {})
-        self.victoria.send('perf_run', 1, {
-            'suite': self._suite.suite_name, 'title': '%s (%s)' % (self._suite.job_title, self.run_id)}, self._now())
+        self.victoria.send('perf_run', 1, labels, self._now())
         self._sendLimits()
         self.updateLinks()
         try:
@@ -112,7 +118,7 @@ class ptRunMetrics:
     def _sendLimits(self):
         """
         The CPUs, the memory and the limits of the disk of all nodes of the job, so add the nodes before start(). The
-        dashboard of the environment shows the load of a node as a part of them
+        main dashboard shows the load of a node as a part of them
         """
         def limits(node):
             found = {'cpu': node.cpus, 'memory': (node.ram_mb or 0) * 2 ** 20, 'disk_iops': node.disk_iops,
@@ -157,7 +163,7 @@ class ptRunMetrics:
         """
         if not self.victoria:
             return
-        test.links[TEST_LINK] = self.link(RUN_DASHBOARD, test.begin - MARGIN, test.end + MARGIN)
+        test.links[TEST_LINK] = self.link(self._run_dashboard, test.begin - MARGIN, test.end + MARGIN)
         point = None if x is None else X_RE.match(str(x))
         if not chart or (x is not None and not point):
             return
