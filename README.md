@@ -308,11 +308,11 @@ See `examples/pt_suite_example_k6.py`.
 
 ### Show the results and the load of the computers in Grafana
 
-The PerfTracker server comes with VictoriaMetrics, Grafana, and three dashboards: `perf-run` shows a whole run over time,
-`perf-chart` one chart of the results, with the CPU, memory, disk and network during its tests, and `perf-env` only the
-environment: the load of the client, the server and the database, with the used part of their limits. It shows which of
-them is saturated. `ptRunMetrics` sends them the data, and adds the links to the job and to its tests. Add the nodes of the
-job before `start()`: it sends their CPUs, memory and limits of the disk for `perf-env`.
+The PerfTracker server comes with VictoriaMetrics, Grafana, and three dashboards for the tests: `perf-run` shows a whole run
+over time, and at its top the used part of the limits of the client, the server and the database, so you see which of them
+is saturated. `perf-results` has all charts of the results, and `perf-chart` one of them, with the CPU, memory, disk and
+network during its tests. `ptRunMetrics` sends them the data, and adds the links to the job and to its tests. Add the nodes of the
+job before `start()`: it sends their CPUs, memory and limits of the disk for `perf-run`.
 
 ```
 from perftrackerlib.metrics.run import ptRunMetrics
@@ -336,6 +336,30 @@ suite.upload()
   with the names that end with `perf_client`, `perf_server` and `perf_database`, for example `my_suite_perf_server`. If
   you have other ones, see `containers` in `perftrackerlib/metrics/usage.py`
 - If VictoriaMetrics is down, the suite goes on with warnings
+
+### Add your rows to the main dashboard
+
+A suite can have its own version of `perf-run`, with more rows, and without the rows that it does not need. The saturation is
+always at the top. Then come your rows, then the rows `server`, `database`, `client`, `perftracker`, `host` and
+`postgresql`:
+
+```
+from perftrackerlib.metrics.dashboards import ptChart, ptRow, runDashboard
+
+dashboard = runDashboard("perf-run-my-product", "Performance: my product", hide=["perftracker"], rows=[
+    ptRow("My product", [
+        ptChart("Requests per second", {"{{route}}": 'sum(rate(my_requests{run="$run"}[$__interval])) by (route)'}, "reqps"),
+        ptChart("Open connections", {"connections": 'sum(my_connections{run="$run"})'}),
+    ])], links={"My product": "my-product"})  # {text: uid} of the other dashboards of the suite
+
+suite.setRunDashboard(dashboard)  # ptGrowthSuite, before run()
+metrics = ptRunMetrics(..., run_dashboard=suite.addDashboard(dashboard))  # or without ptGrowthSuite
+```
+
+- The user can collapse every row. `ptRow(..., collapsed=True)` is collapsed from the beginning
+- Without `rows`, there is one row with the requests of k6. `rows=[]` is no row
+- The links of the job and of its tests lead to this version. If the server does not take it, they lead to `perf-run`
+- It needs a server since 1.0.0-alpha.13. An older one has no link to it next to the environment of a job
 
 ### Bring the dashboard of your product
 
