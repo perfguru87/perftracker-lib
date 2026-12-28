@@ -595,8 +595,14 @@ class ClientTest(unittest.TestCase):
         test = ptTest('t', expected='flat', threshold=5, strict=True)
         self.assertEqual(test.expected, {'growth': 'flat', 'threshold': 5, 'strict': True})
         self.assertEqual(ptTest('t', expected='flat', strict=False).expected, {'growth': 'flat'})
+        self.assertEqual(ptTest('t', expected='flat', tolerance=0).expected, {'growth': 'flat', 'tolerance': 0})
+        suite.addTest(ptTest('t', scores=[1], expected='zero', tolerance=2.5))
+        self.assertEqual(json.loads(suite.toJson())['tests'][-1]['expected'], {'growth': 'zero', 'tolerance': 2.5})
         for fields, message in (({'strict': True}, 'strict needs'),
-                                ({'expected': 'flat', 'strict': 1}, 'strict must be')):
+                                ({'expected': 'flat', 'strict': 1}, 'strict must be'),
+                                ({'tolerance': 5}, 'tolerance needs'),
+                                ({'expected': 'flat', 'tolerance': 101}, 'tolerance must be'),
+                                ({'expected': 'flat', 'tolerance': True}, 'tolerance must be')):
             with self.assertRaisesRegex(AssertionError, message):
                 ptTest('t', **fields)
 

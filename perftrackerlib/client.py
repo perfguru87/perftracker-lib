@@ -369,12 +369,13 @@ _GROWTH_RE = re.compile(r'flat|linear-growing|linear-stick|zero|(below|above)-(-
 MAX_THRESHOLD = 1000
 
 
-def expectedGrowth(growth, threshold=None, strict=False):
+def expectedGrowth(growth, threshold=None, strict=False, tolerance=None):
     """
     Checks how the values of a chart are expected to change, and returns it as the server needs it. See ptTest
 
         expectedGrowth('flat', 10)               # {'growth': 'flat', 'threshold': 10}
         expectedGrowth('flat', 10, strict=True)  # {'growth': 'flat', 'threshold': 10, 'strict': True}
+        expectedGrowth('flat', tolerance=0)      # {'growth': 'flat', 'tolerance': 0}
 
     Returns None if nothing is expected. Raises AssertionError if there is no such growth
     """
@@ -382,6 +383,7 @@ def expectedGrowth(growth, threshold=None, strict=False):
     if growth is None:
         _check(threshold is None, "a threshold needs the expected growth, for example expected='flat'")
         _check(not strict, "strict needs the expected growth, for example expected='flat'")
+        _check(tolerance is None, "a tolerance needs the expected growth, for example expected='flat'")
         return None
     _check(isinstance(growth, str) and _GROWTH_RE.fullmatch(growth),
            "expected must be flat, linear-growing, linear-stick, zero, below-X or above-X, where X is a number: %r" %
@@ -389,6 +391,10 @@ def expectedGrowth(growth, threshold=None, strict=False):
     result = {'growth': growth}
     if strict:
         result['strict'] = True
+    if tolerance is not None:
+        _check(isinstance(tolerance, (int, float)) and not isinstance(tolerance, bool) and 0 <= tolerance <= 100,
+               "tolerance must be a number of percents from 0 to 100: %r" % (tolerance,))
+        result['tolerance'] = tolerance
     if threshold is None:
         return result
     _check(isinstance(threshold, (int, float)) and not isinstance(threshold, bool) and 0 <= threshold <= MAX_THRESHOLD,
@@ -478,7 +484,7 @@ class ptTest:
                  loops=None, scores=None, deviations=None, category=None, metrics="loops/sec",
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
                  begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
-                 threshold=None, strict=False, style=None, speedup=None):
+                 threshold=None, strict=False, style=None, speedup=None, tolerance=None):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -510,13 +516,18 @@ class ptTest:
                       'below-100'      - all of them are 100 or less, the number can be any
                       'above-100'      - all of them are 100 or more
                       The server finds the level and the slope itself. The page of the job shows the allowed zone on the
-                      chart, marks the points out of it, and has the filter "Unexpected results" for them. All the tests
+                      chart, marks the points out of it, and has the filter "To check" for them. All the tests
                       of a chart need the same value, a server that does not know it ignores it
         threshold   - how far from the expected value a point can be, in %. By default 20 for the first three, and 0
                       for a limit. 'zero' has no threshold
         strict      - by default a point that is better than expected is fine: above the zone, or below it if
                       less_better. True marks the points on both sides. 'zero', 'below-100' and 'above-100' are always
                       checked as they are. An older server than 1.0.0-alpha.11 always marks both sides
+        tolerance   - a few points may be out of the zone if the line comes back to it. They are a problem only if they
+                      are this part of the results of the line or more, in %. By default 5. The last point alone is
+                      fine too, the next one can be in the zone again. Always a problem are the 3 last points together,
+                      and a point that is 3 times worse than expected. 0 marks every point out of the zone. It needs
+                      PerfTracker 1.0.0-alpha.16, an older server ignores it and marks every point
         speedup     - how many times better than with one worker the result must be with more workers: {8: 4, 64: 12}
                       means at least 4 times better with 8 workers, and 12 times with 64. Better is a higher result,
                       or a lower one if less_better. The server compares the tests with the same tag but for the number,
@@ -552,7 +563,7 @@ class ptTest:
         self.end = end if end else datetime.datetime.now()
         self.duration_sec = int(duration_sec)
         self.status = status
-        self.expected = expectedGrowth(expected, threshold, strict)
+        self.expected = expectedGrowth(expected, threshold, strict, tolerance)
         self.speedup = expectedSpeedup(speedup)
         checkStyle(style)
         # A dict: ptJsonEncoder skips False and 0 of an object
