@@ -424,8 +424,7 @@ See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that t
 ### Say how the values should grow, to find bad charts
 
 A test can say which shape its chart should have. The page of the job then shows the allowed zone on the chart, marks the
-points out of it, and lists such charts under the filter
-`Unexpected results`:
+points out of it, and lists such charts under the filter `To check`:
 
 ```
 suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metrics="ms", expected="flat", threshold=10))
@@ -447,9 +446,22 @@ suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metr
   `strict=True` to mark the points on both sides, for example if a much faster search means that it has found nothing. `zero`,
   `below-X` and `above-X` are always checked as they are. It needs PerfTracker 1.0.0-alpha.11, an older server always marks both
   sides.
-- In a growth suite, `ptStep(..., expected="flat", threshold=10, strict=True)` is for all results of the step, and
+- **A few bad points are tolerated.** One slow moment of a long run is noise if the line comes back to the zone. The points out
+  of the zone are a problem only if one of these is true:
+
+  | Problem | Why |
+  |---------|-----|
+  | They are 5% of the results of the line or more. `tolerance=10` changes this part, in percents | Too many to be an accident |
+  | The 3 last results are out | The line does not come back |
+  | One of them is 3 times worse than expected, or more | Too bad to be noise. A result with errors is reported as an error instead |
+
+  The last result alone is fine, the next one can be in the zone again. A point that is just out of the zone, by a tenth of the
+  threshold or less, is not counted, unless there are 3 or more points out in a row: a small change that stays is real. With 20
+  results or fewer, one other point is already 5%. `tolerance=0` marks every point out of the zone, for example for lost data. It
+  needs PerfTracker 1.0.0-alpha.16, an older server marks every point.
+- In a growth suite, `ptStep(..., expected="flat", threshold=10, strict=True, tolerance=10)` is for all results of the step, and
   `ptResult(..., expected="zero")` is for one of them. `ptStep(..., threshold=10)` alone changes only the threshold,
-  and `strict=False` of a result switches off the one of its step.
+  and `strict=False` or `tolerance=0` of a result replaces the one of its step.
 - The type of a chart is a decision about the tested system, so leave it out if you don't know what to expect.
 - All tests of one line of a chart need the same values. The server uses the ones of the latest test.
 - It does not change the status and the errors of the tests, and the exit code of the suite.

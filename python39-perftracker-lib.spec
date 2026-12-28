@@ -39,6 +39,8 @@ echo -e "\n====== The perftracker-lib uninstallation done =========\n"
 /bin/pt-artifact-ctl.py
 
 %changelog
+* Mon Dec 28 2026 <perfguru87@gmail.com>
+- update to 0.22.0
 * Sun Dec 27 2026 <perfguru87@gmail.com>
 - update to 0.21.0
 * Sun Dec 27 2026 <perfguru87@gmail.com>

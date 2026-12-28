@@ -63,7 +63,8 @@ def parse_test(json_data):
                    category=d.get('category', ''),
                    description=d.get('description', ''),
                    expected=d.get('expected'),
-                   threshold=float(d['threshold']) if d.get('threshold', None) is not None else None)
+                   threshold=float(d['threshold']) if d.get('threshold', None) is not None else None,
+                   tolerance=float(d['tolerance']) if d.get('tolerance', None) is not None else None)
     except TypeError as e:
         logging.error("can't parse: %s" % (str(d)))
         raise
@@ -131,7 +132,7 @@ def parse_text(suite, text):
     for line in text.split("\n"):
         test = ptTest("")
 
-        growth = {'expected': None, 'threshold': None}
+        growth = {'expected': None, 'threshold': None, 'tolerance': None}
         for kv in line.split(";"):
             m = r.match(kv.strip())
             if not m:
@@ -155,14 +156,14 @@ def parse_text(suite, text):
                 elif tag in ('less_better', ):
                     test.__dict__[tag] = _bool(val)
                 elif tag in growth:
-                    growth[tag] = float(val) if tag == 'threshold' else val.strip()
+                    growth[tag] = val.strip() if tag == 'expected' else float(val)
             except ValueError as e:
                 logging.error("error in line: %s" % line)
                 logging.error(str(e))
                 suite.abort("can't parse the results")
                 sys.exit(-1)
 
-        test.expected = expectedGrowth(growth['expected'], growth['threshold'])
+        test.expected = expectedGrowth(growth['expected'], growth['threshold'], tolerance=growth['tolerance'])
         if validate_test(test, line):
             suite.addTest(test)
 
@@ -204,7 +205,7 @@ def main():
 
     optional fields:
       duration_sec: $FLOAT; metrics: $STR; loops: $INT; cmdline: $STR; less_better: true; errors: $INT; warnings: $INT; group: $STR; category: $STR;
-      expected: flat|linear-growing|linear-stick|zero|below-$FLOAT|above-$FLOAT; threshold: $FLOAT;
+      expected: flat|linear-growing|linear-stick|zero|below-$FLOAT|above-$FLOAT; threshold: $FLOAT; tolerance: $FLOAT;
 
   2. JSON format (-j)
 
@@ -225,7 +226,8 @@ def main():
         "group":       "string",
         "category":    "string",
         "expected":    "flat",
-        "threshold":   float
+        "threshold":   float,
+        "tolerance":   float
       },
       {
         ...

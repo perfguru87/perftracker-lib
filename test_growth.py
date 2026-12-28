@@ -183,6 +183,11 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(sent({'expected': 'flat'}, {'strict': True}), strict)
         self.assertEqual(sent({'expected': 'flat', 'strict': True}, {'strict': False}), {'growth': 'flat'})
         self.assertIsNone(sent({'strict': True}, {}))
+        # So is the tolerance
+        self.assertEqual(sent({'expected': 'flat', 'tolerance': 10}, {}), {'growth': 'flat', 'tolerance': 10})
+        self.assertEqual(sent({'tolerance': 10}, {'expected': 'zero', 'tolerance': 0}),
+                         {'growth': 'zero', 'tolerance': 0})
+        self.assertIsNone(sent({'tolerance': 10}, {}))
         # A mistake stops the suite before its first test
         self.log.clear()
         with self.assertRaisesRegex(AssertionError, 'expected must be'):

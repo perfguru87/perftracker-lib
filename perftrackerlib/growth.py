@@ -121,6 +121,8 @@ class ptResult:
     speedup: Optional[dict] = None
     # How to draw its chart: ptStyle(line='dashed'). The fields that it does not choose are from ptStep
     style: Optional[ptStyle] = None
+    # How many points of the line can be out of the zone if it comes back, in %, see ptTest. By default from ptStep
+    tolerance: Optional[float] = None
 
 
 @dataclass
@@ -153,17 +155,20 @@ class ptStep:
     speedup: Optional[dict] = None
     # How to draw the charts of its results: ptStyle(line='dashed'). A result can have a style of its own
     style: Optional[ptStyle] = None
+    # How many points can be out of the zone, in %, for all its results that have no choice of their own. See ptTest
+    tolerance: Optional[float] = None
 
     def growthOf(self, result):
-        """(expected, threshold, strict) of a result of this step"""
+        """(expected, threshold, strict, tolerance) of a result of this step"""
         expected = self.expected if result.expected is None else result.expected
         if expected is None:
-            return None, result.threshold, bool(result.strict)
+            return None, result.threshold, bool(result.strict), result.tolerance
         strict = bool(self.strict if result.strict is None else result.strict)
+        tolerance = self.tolerance if result.tolerance is None else result.tolerance
         if result.threshold is not None:
-            return expected, result.threshold, strict
+            return expected, result.threshold, strict, tolerance
         # If the step has a growth too, then its threshold is only for this growth
-        return expected, self.threshold if self.expected in (None, expected) else None, strict
+        return expected, self.threshold if self.expected in (None, expected) else None, strict, tolerance
 
 
 class ptSizes:
@@ -514,7 +519,7 @@ class ptGrowthSuite:
             for test in tests:
                 for step in test.steps(self.options, size):
                     if step.expected is not None:  # a mistake must stop the suite here, and not after hours
-                        expectedGrowth(step.expected, step.threshold, bool(step.strict))
+                        expectedGrowth(step.expected, step.threshold, bool(step.strict), step.tolerance)
                     checkStyle(step.style)
                     expectedSpeedup(step.speedup)
                     steps.append((test, size, step))
@@ -590,7 +595,7 @@ class ptGrowthSuite:
 
     def _addResult(self, step, result, size, begin, end):
         self.failed += bool(result.errors)
-        expected, threshold, strict = step.growthOf(result)
+        expected, threshold, strict, tolerance = step.growthOf(result)
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
                                                  " ERRORS: %s" % result.errors if result.errors else ""))
         style = result.style.over(step.style) if result.style else step.style
@@ -601,7 +606,7 @@ class ptGrowthSuite:
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
             description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold,
-            strict=strict, style=style, speedup=speedup)
+            strict=strict, style=style, speedup=speedup, tolerance=tolerance)
         rank = self._ranks.get((result.group, result.tag))
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1
