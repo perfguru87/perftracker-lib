@@ -21,7 +21,7 @@ from urllib.parse import parse_qs
 
 from perftrackerlib.client import MAX_TEXT_LEN, ptArtifact, ptComponent, ptHost, ptJsonEncoder, ptProduct
 from perftrackerlib.client import ptRuntimeException, ptServer
-from perftrackerlib.client import ptSuite, ptTest, ptVM, get_timestamp_from_datetime, pt_float
+from perftrackerlib.client import ptStyle, ptSuite, ptTest, ptVM, get_timestamp_from_datetime, pt_float
 from perftrackerlib.helpers.ptshell import Hw
 from perftrackerlib.redact import ptRedact
 
@@ -607,6 +607,44 @@ class ClientTest(unittest.TestCase):
                 (None, 10, 'needs the expected growth')):
             with self.assertRaisesRegex(AssertionError, message):
                 ptTest('t', expected=growth, threshold=threshold)
+
+    def test_style(self):
+        suite = self.new_suite()
+        full = dict(line='dotted', shading=False, shading_color='#1767ab', shading_transparency=0, background='#FFF4D6',
+                    background_transparency=100)
+        styles = [None, ptStyle(), ptStyle(line='dashed'), ptStyle(shading=False), ptStyle(**full)]
+        expected = [None, None, {'line': 'dashed'}, {'shading': False}, full]
+        for n, style in enumerate(styles):
+            suite.addTest(ptTest('t%d' % n, scores=[1], style=style))
+        sent = json.loads(suite.toJson())
+        self.assertEqual([t.get('style') for t in sent['tests']], expected)
+        loaded = self.new_suite()
+        loaded.initFromJson(sent)
+        self.assertEqual([t.get('style') for t in json.loads(loaded.toJson())['tests']], expected)
+
+    def test_speedup(self):
+        suite = self.new_suite()
+        suite.addTest(ptTest('t, 8 workers', scores=[1], speedup={8: 4, 64: 12.5}))
+        suite.addTest(ptTest('t', scores=[1]))
+        sent = json.loads(suite.toJson())
+        self.assertEqual([t.get('speedup') for t in sent['tests']], [{'8': 4, '64': 12.5}, None])
+        loaded = self.new_suite()
+        loaded.initFromJson(sent)
+        self.assertEqual(json.loads(loaded.toJson())['tests'][0]['speedup'], {'8': 4, '64': 12.5})
+        for speedup in ({}, 4, {1: 2}, {'8': 4}, {8: 0}, {8: True}, {8: '4'}):
+            with self.assertRaisesRegex(AssertionError, 'speedup must be like'):
+                ptTest('t', speedup=speedup)
+
+    def test_wrong_style(self):
+        for name, values in (('line', ('spanned', '', 1)), ('shading', (1, 'yes')),
+                             ('shading_color', ('red', '#fff', '#1767ab\n')),
+                             ('background', ('', 5)), ('shading_transparency', (101, -1, 1.5, '5%', True)),
+                             ('background_transparency', (101,))):
+            for value in values:
+                with self.assertRaisesRegex(AssertionError, name + ' must be'):
+                    ptStyle(**{name: value})
+        with self.assertRaisesRegex(AssertionError, 'style must be a ptStyle'):
+            ptTest('t', style='dashed')
 
     def test_init_from_json_with_a_time_zone(self):
         suite = self.new_suite()

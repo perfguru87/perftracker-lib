@@ -416,6 +416,8 @@ sys.exit(suite.run([Insert(), Search()]))
   newer than 0.5.1. Without the growth model, give them to `metrics.addTest(test, step, size, x="8 clients", line="1000 rows")`.
 
 - **Say how the values should grow:** `ptStep(..., expected="flat")`. PerfTracker then finds the bad charts itself, see below.
+- **Say how much faster more workers must be:** `ptStep(..., speedup={8: 4, 64: 12})`, see below.
+- **Say how to draw a chart:** `ptStep(..., style=ptStyle(line="dashed"))`, see below.
 
 See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
 
@@ -452,6 +454,51 @@ suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metr
 - All tests of one line of a chart need the same values. The server uses the ones of the latest test.
 - It does not change the status and the errors of the tests, and the exit code of the suite.
 - An old server ignores it.
+
+### Say how much faster more workers must be
+
+There is no good default for it, it depends on the test and on the machine, so PerfTracker checks it only if the suite says it:
+
+```python
+speedup = {8: 4, 64: 12}  # at least 4 times better with 8 workers than with one, and 12 times with 64
+for workers in (1, 8, 64):
+    suite.addTest(ptTest("Read, %d workers" % workers, category="%d rows" % rows, scores=[rate(workers)], speedup=speedup))
+```
+
+- PerfTracker compares the tests with the same tag but for the number of workers, threads, clients and so on, separately at each
+  category. It marks the points that are not good enough, and counts them in the filter `To check`.
+- The line of one worker must be there, otherwise there is nothing to compare with.
+- In a growth suite, `ptStep(..., speedup=...)` is for the results of the step where higher is better, and
+  `ptResult(..., speedup=...)` is for one result. Better is lower for a latency: `{8: 0.5}` allows it to be two times higher.
+- It does not change the status of the tests and the exit code of the suite, like `expected`.
+- It needs PerfTracker 1.0.0-alpha.15 or newer. An older server ignores it.
+
+### Say how to draw a chart
+
+You don't have to: a rate has a white background and a shaded area under the line, a latency has a tinted background and no
+shading, so they are easy to tell apart. To choose something else for a test, give it a style:
+
+```python
+from perftrackerlib.client import ptStyle, ptTest
+
+ptTest("Accepted requests", group="API", scores=[950], style=ptStyle(line="dashed", shading=False))
+```
+
+| Field | Values | Default, higher is better | Default, `less_better` |
+|-------|--------|---------------------------|------------------------|
+| `line` | `"solid"`, `"dashed"`, `"dotted"` | `"solid"` | `"solid"` |
+| `shading` | `True`, `False` | `True` | `False` |
+| `shading_color` | `"#rrggbb"` | The color of the line | The color of the line |
+| `shading_transparency` | 0 (solid) to 100 (not visible) | 85 | 85 |
+| `background` | `"#rrggbb"` | White | White |
+| `background_transparency` | 0 to 100 | 0 | 80 |
+
+- Choose only what you need, everything else keeps its default. A color or a transparency of the shading turns the shading on.
+- In a growth suite, `ptStep(..., style=...)` is for all results of the step, and `ptResult(..., style=...)` is for one of
+  them: its fields are stronger than the same fields of the step.
+- A mistake in a style stops the suite before its first test.
+- The users can change the charts in PerfTracker, for themselves, for a job or for everybody. That is stronger than a style.
+- It needs PerfTracker 1.0.0-alpha.15 or newer. An older server ignores it.
 
 ### Give the containers the same limits in every run
 

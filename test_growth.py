@@ -17,7 +17,7 @@ from unittest import mock
 from perftrackerlib import growth
 from perftrackerlib.client import ptHost, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
-from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptSizes, ptStep, splitBatch
+from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptSizes, ptStep, ptStyle, splitBatch
 
 BEGIN = 1767323045.5  # 2026-01-02 03:04:05.5 UTC
 
@@ -188,6 +188,52 @@ class GrowthTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'expected must be'):
             sent({'expected': 'linear'}, {})
         self.assertEqual(self.log, [])
+
+    def test_style(self):
+        def sent(step, result=None):
+            class Test(Read):
+                def steps(self, options, size):
+                    yield ptStep('read', self.measure, [('Read', 'read')], style=step)
+
+                def measure(self):
+                    yield ptResult('Read', 'read', 1, 'ms', style=result)
+
+            suite = self.suite('--target', '10')
+            suite.run([Write(self.log), Test()])
+            return [t.style for t in suite.suite.tests if t.tag == 'read'][0]
+
+        self.assertIsNone(sent(None))
+        self.assertEqual(sent(ptStyle(line='dashed')), {'line': 'dashed'})
+        # The result decides about its fields, and the step about the others
+        self.assertEqual(sent(ptStyle(line='dashed', shading=True), ptStyle(shading=False)),
+                         {'line': 'dashed', 'shading': False})
+        self.assertEqual(sent(None, ptStyle(background_transparency=0)), {'background_transparency': 0})
+        self.log.clear()
+        with self.assertRaisesRegex(AssertionError, 'style must be'):
+            sent('dashed')
+        self.assertEqual(self.log, [])  # before the first test
+
+    def test_speedup(self):
+        def sent(step, *results):
+            class Test(Read):
+                def steps(self, options, size):
+                    yield ptStep('read', self.measure, [('Read', 'read')], speedup=step)
+
+                def measure(self):
+                    for n, (less_better, speedup) in enumerate(results):
+                        yield ptResult('Read', 'read %d' % n, 1, 'x', less_better=less_better, speedup=speedup)
+
+            suite = self.suite('--target', '10')
+            suite.run([Write(self.log), Test()])
+            return [t.speedup for t in suite.suite.tests if t.tag in ('read 0', 'read 1', 'read 2')][:len(results)]
+
+        # The one of the step is not for a latency
+        self.assertEqual(sent({8: 4}, (False, None), (False, {8: 2}), (True, None)), [{'8': 4}, {'8': 2}, None])
+        self.assertEqual(sent({8: 4}, (True, {8: 0.5})), [{'8': 0.5}])
+        self.log.clear()
+        with self.assertRaisesRegex(AssertionError, 'speedup must be like'):
+            sent({1: 4}, (False, None))
+        self.assertEqual(self.log, [])  # before the first test
 
     def test_datetime(self):
         moment = datetime.datetime.fromtimestamp(BEGIN, datetime.timezone.utc)

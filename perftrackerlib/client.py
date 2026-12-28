@@ -21,12 +21,15 @@ import shlex
 import shutil
 import subprocess
 import bz2
+import dataclasses
 import random
 import re
 import time
 import citizenshell
 import ast
+from dataclasses import dataclass
 from math import sqrt
+from typing import Optional
 from dateutil import parser
 
 from optparse import OptionParser, OptionGroup
@@ -394,6 +397,80 @@ def expectedGrowth(growth, threshold=None, strict=False):
     return result
 
 
+def expectedSpeedup(speedup):
+    """
+    Checks how much better the results with more workers must be, and returns it as the server needs it. See ptTest
+
+        expectedSpeedup({8: 4, 64: 12})  # {'8': 4, '64': 12}
+    """
+    if speedup is None:
+        return None
+    _check(isinstance(speedup, dict) and speedup and all(
+        type(workers) is int and workers > 1 and type(times) in (int, float) and 0 < times <= 1000000
+        for workers, times in speedup.items()),
+        "speedup must be like {8: 4, 64: 12}: numbers of workers from 2, and how many times better than one worker: "
+        "%r" % (speedup,))
+    return {str(workers): times for workers, times in speedup.items()}
+
+
+LINES = ('solid', 'dashed', 'dotted')
+_COLOR_RE = re.compile(r'#[0-9a-fA-F]{6}')
+
+
+@dataclass(frozen=True)
+class ptStyle:
+    """
+    How to draw the chart of a test, see `style` of ptTest, ptStep and ptResult:
+
+        ptStyle(line='dashed')
+        ptStyle(shading=True, shading_transparency=70)
+        ptStyle(background='#fff4d6')
+
+    None leaves a field to PerfTracker, and its defaults suit most charts. A user can choose something else in the
+    settings of the charts on the page, and that is stronger than a style.
+    """
+    # 'solid', 'dashed' or 'dotted'. Solid by default
+    line: Optional[str] = None
+    # The filled area under the line. By default a chart has it if higher is better, and does not if less_better
+    shading: Optional[bool] = None
+    # '#rrggbb'. By default it is the color of the line. A chart with a color or a transparency of the shading has the
+    # shading, unless shading=False
+    shading_color: Optional[str] = None
+    # From 0, a solid color, to 100, not visible. 85 by default
+    shading_transparency: Optional[int] = None
+    # What is behind the chart, '#rrggbb'. White by default
+    background: Optional[str] = None
+    # From 0 to 100, too. By default it is 0 if higher is better, and 80 if less_better
+    background_transparency: Optional[int] = None
+
+    def __post_init__(self):
+        _check(self.line is None or self.line in LINES,
+               "line must be %s or %s: %r" % (', '.join(LINES[:-1]), LINES[-1], self.line))
+        _check(self.shading is None or isinstance(self.shading, bool),
+               "shading must be True or False: %r" % (self.shading,))
+        for name in ('shading_color', 'background'):
+            value = getattr(self, name)
+            _check(value is None or (isinstance(value, str) and _COLOR_RE.fullmatch(value)),
+                   "%s must be a color like '#1767ab': %r" % (name, value))
+        for name in ('shading_transparency', 'background_transparency'):
+            value = getattr(self, name)
+            _check(value is None or (type(value) is int and 0 <= value <= 100),
+                   "%s must be a whole number from 0 to 100: %r" % (name, value))
+
+    def fields(self):
+        """Only what is chosen, for the server"""
+        return {f.name: getattr(self, f.name) for f in dataclasses.fields(self) if getattr(self, f.name) is not None}
+
+    def over(self, other):
+        """This style, with the fields of the other one where this one has no choice"""
+        return self if other is None else ptStyle(**{**other.fields(), **self.fields()})
+
+
+def checkStyle(style):
+    _check(style is None or isinstance(style, ptStyle),
+           "style must be a ptStyle, like ptStyle(line='dashed'): %r" % (style,))
+
+
 class ptTest:
     _cut_texts = ('cmdline', 'description')  # ptJsonEncoder cuts them to MAX_TEXT_LEN
 
@@ -401,7 +478,7 @@ class ptTest:
                  loops=None, scores=None, deviations=None, category=None, metrics="loops/sec",
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
                  begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
-                 threshold=None, strict=False):
+                 threshold=None, strict=False, style=None, speedup=None):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -440,6 +517,15 @@ class ptTest:
         strict      - by default a point that is better than expected is fine: above the zone, or below it if
                       less_better. True marks the points on both sides. 'zero', 'below-100' and 'above-100' are always
                       checked as they are. An older server than 1.0.0-alpha.11 always marks both sides
+        speedup     - how many times better than with one worker the result must be with more workers: {8: 4, 64: 12}
+                      means at least 4 times better with 8 workers, and 12 times with 64. Better is a higher result,
+                      or a lower one if less_better. The server compares the tests with the same tag but for the number,
+                      like 'Read, 1 worker' and 'Read, 8 workers', at each category, and marks the points that are
+                      not good enough. Give the same dict to all of them. 'threads', 'clients' and so on work too.
+                      There is no default. A server that does not know it ignores it
+        style       - how to draw the chart of this test, instead of the defaults of PerfTracker:
+                      ptStyle(line='dashed'). The latest test of a line on a chart decides. A server
+                      that does not know it ignores it
 
         seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
         in the order of the numbers of their first tests. To choose another order, set it before addTest()
@@ -467,6 +553,10 @@ class ptTest:
         self.duration_sec = int(duration_sec)
         self.status = status
         self.expected = expectedGrowth(expected, threshold, strict)
+        self.speedup = expectedSpeedup(speedup)
+        checkStyle(style)
+        # A dict: ptJsonEncoder skips False and 0 of an object
+        self.style = style.fields() or None if style else None
 
         self._auto_end = end
         self._auto_begin = begin
