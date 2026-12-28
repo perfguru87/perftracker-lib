@@ -61,7 +61,7 @@ from optparse import OptionParser
 from typing import Any, Callable, Optional
 
 from perftrackerlib.heartbeat import pausedSec
-from perftrackerlib.client import expectedGrowth, ptHost, ptSuite, ptTest, ptVM
+from perftrackerlib.client import checkStyle, expectedGrowth, expectedSpeedup, ptHost, ptStyle, ptSuite, ptTest, ptVM
 from perftrackerlib.metrics.run import ptRunMetrics
 
 
@@ -117,6 +117,10 @@ class ptResult:
     threshold: Optional[float] = None
     # A point that is better than expected is a problem too
     strict: Optional[bool] = None
+    # How many times better than with one worker it must be: {8: 4, 64: 12}. By default it is from ptStep
+    speedup: Optional[dict] = None
+    # How to draw its chart: ptStyle(line='dashed'). The fields that it does not choose are from ptStep
+    style: Optional[ptStyle] = None
 
 
 @dataclass
@@ -144,6 +148,11 @@ class ptStep:
     threshold: Optional[float] = None
     # Also mark the points that are better than expected, of all its results that have no choice of their own
     strict: Optional[bool] = None
+    # How many times better than with one worker its results must be with more workers: {8: 4, 64: 12}. It is only for
+    # the results where higher is better: more workers do not make a latency lower. For a latency, give it to ptResult
+    speedup: Optional[dict] = None
+    # How to draw the charts of its results: ptStyle(line='dashed'). A result can have a style of its own
+    style: Optional[ptStyle] = None
 
     def growthOf(self, result):
         """(expected, threshold, strict) of a result of this step"""
@@ -506,6 +515,8 @@ class ptGrowthSuite:
                 for step in test.steps(self.options, size):
                     if step.expected is not None:  # a mistake must stop the suite here, and not after hours
                         expectedGrowth(step.expected, step.threshold, bool(step.strict))
+                    checkStyle(step.style)
+                    expectedSpeedup(step.speedup)
                     steps.append((test, size, step))
                     for chart in step.charts:
                         categories.setdefault(tuple(chart), []).append(step.x or self._category(size))
@@ -582,13 +593,15 @@ class ptGrowthSuite:
         expected, threshold, strict = step.growthOf(result)
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
                                                  " ERRORS: %s" % result.errors if result.errors else ""))
+        style = result.style.over(step.style) if result.style else step.style
+        speedup = step.speedup if result.speedup is None and not result.less_better else result.speedup
         test = ptTest(
             result.tag, group=result.group, category=step.x or self._category(size), metrics=result.metrics,
             scores=[result.score], less_better=result.less_better, errors=result.errors, loops=int(result.loops),
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
             description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold,
-            strict=strict)
+            strict=strict, style=style, speedup=speedup)
         rank = self._ranks.get((result.group, result.tag))
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1
