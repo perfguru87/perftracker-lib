@@ -13,6 +13,7 @@ libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/live_results.py", 0),
         ("perftrackerlib/load/k6.py", 0),
         ("perftrackerlib/growth.py", 0),
+        ("perftrackerlib/expect.py", 0),
         ("perftrackerlib/containers.py", 0),
         ("perftrackerlib/metrics/victoria.py", 0),
         ("perftrackerlib/metrics/host.py", 0),
@@ -90,8 +91,8 @@ def test_all():
     for lib, _ in libs:
         test_one("pycodestyle %s \"%s\"" % (csopts, os.path.join(root, lib)))
 
-    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_containers "
-             "test_redact" % sys.executable)
+    test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_expect "
+             "test_limits test_rules test_containers test_redact" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:

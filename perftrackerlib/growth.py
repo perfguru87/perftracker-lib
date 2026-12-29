@@ -61,8 +61,12 @@ from optparse import OptionParser
 from typing import Any, Callable, Optional
 
 from perftrackerlib.heartbeat import pausedSec
+from perftrackerlib import expect as pt_expect
+from perftrackerlib.code import here
 from perftrackerlib.client import checkStyle, expectedGrowth, expectedSpeedup, ptHost, ptStyle, ptSuite, ptTest, ptVM
 from perftrackerlib.metrics.run import ptRunMetrics
+from perftrackerlib.rules import ptConnections, ptScaling, expectedRules
+from perftrackerlib.settle import ptDockerLoad, ptQuietWatch, ptSettle
 
 
 def splitBatch(batch, workers, equal=False):
@@ -123,6 +127,16 @@ class ptResult:
     style: Optional[ptStyle] = None
     # How many points of the line can be out of the zone if it comes back, in %, see ptTest. By default from ptStep
     tolerance: Optional[float] = None
+    # The worst result that is still fine, see ptTest. The `limits` of ptGrowthSuite are stronger
+    limit: Optional[float] = None
+    # How much slower it may be with more data, in %, instead of the one of ptStep: {500000: 60}. {} is for a
+    # result that ptStep(slower=...) is not about
+    slower: Optional[dict] = None
+    # Where the suite has made it. PerfTracker shows this code
+    code: Any = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self):
+        self.code = self.code or here()
 
 
 @dataclass
@@ -157,6 +171,54 @@ class ptStep:
     style: Optional[ptStyle] = None
     # How many points can be out of the zone, in %, for all its results that have no choice of their own. See ptTest
     tolerance: Optional[float] = None
+    # What the load of the tested system should be during the step, and why: [ptExpect("Disk requests: database",
+    # "reads", "<", 500, because="it is read from the cache")]. All results of the step get the verdicts
+    expect: Optional[list] = None
+    # How much slower than at the start of the run a request may be at some sizes of the data, in %: {500000: 60,
+    # 1000000: 130}. It is for the rates and for the latencies: a rate that is two times lower is 100% slower
+    slower: Optional[dict] = None
+    # What more workers give: ptScaling(until=8, efficiency=0.5). Give it to the steps with all numbers of workers
+    scaling: Optional[ptScaling] = None
+    # How many connections must stay open: ptConnections(hold=50000)
+    connections: Optional[ptConnections] = None
+    # The part of the requests that may fail, in %. By default 0.01, and 0 is for a test where no error is allowed
+    errors_allowed: Optional[float] = None
+    # What grows along the X axis if its unit does not tell it: 'data', 'workers' or 'connections'. For example, more
+    # shops in the database are more connections if each of them is connected
+    dimension: Optional[str] = None
+    # The reason of `slower` and `errors_allowed`, PerfTracker shows it next to them
+    because: str = ""
+    # How long the system may work after this step: ptSettle(most=120) if it builds an index in the background
+    settle: Optional[ptSettle] = None
+    # Where the suite has made it. PerfTracker shows this code
+    code: Any = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self):
+        self.code = self.code or here()
+
+    def codeOf(self, result=None):
+        """Where each rule of a result is written, for ptCode.addRules(). Without a result, only the ones of the step"""
+        found = {'test': [self.code]}
+        if result is not None:
+            found['test'].append(result.code)
+        for name in ('expected', 'slower', 'speedup', 'limit', 'errors_allowed'):
+            own = getattr(result, name, None)
+            if own is not None:
+                found[name] = [result.code]
+            elif getattr(self, name, None) is not None:
+                found[name] = [self.code]
+        for name in ('scaling', 'connections'):
+            if getattr(self, name):
+                found[name] = [getattr(self, name).code, self.code]
+        for expect in self.expect or ():
+            found['expect: ' + expect.what] = [expect.code, self.code]
+        return found
+
+    def rulesOf(self, result=None):
+        """What the suite expects from a result of this step, for the server"""
+        slower = self.slower if result is None or result.slower is None else result.slower
+        return expectedRules(slower or None, self.scaling, self.connections, self.errors_allowed, self.dimension,
+                             self.because)
 
     def growthOf(self, result):
         """(expected, threshold, strict, tolerance) of a result of this step"""
@@ -234,7 +296,8 @@ class ptGrowthSuite:
     """
 
     def __init__(self, name, unit, batch, target, workers=None, quick=None, metrics_url='', grafana_url='',
-                 disk_path=None, profiles=None, container_names='%s', **kwargs):
+                 disk_path=None, profiles=None, container_names='%s', limits=None,
+                 **kwargs):
         """
         unit        - what the data consists of, in plural: 'rows'
         batch       - how many of them one test adds in a round
@@ -247,6 +310,8 @@ class ptGrowthSuite:
         profiles    - ptProfiles, the limits of the tested containers. Adds the option --profile, then self.profile has
                       the selected one. The suite itself has to start the containers with these limits
         container_names - how the containers of the profile are called, see ptProfile.addNodes()
+        limits      - ptResultLimits, the worst results that are still fine, for each computer and profile. Adds the
+                      option --environment. A place without limits is fine, its charts are only checked for their shape
         kwargs      - for ptSuite: pt_server_url, project_name, etc
         """
         self.unit = unit
@@ -256,6 +321,7 @@ class ptGrowthSuite:
         self.profile = None
         self._profiles = profiles
         self._container_names = container_names
+        self._limits = limits
         self._quick = quick or {}
         self._disk_path = disk_path
         self._dashboards = {}
@@ -263,6 +329,11 @@ class ptGrowthSuite:
         self._metrics = None
         self._after_round = None
         self._problems = None
+        self._guards = None
+        self._quiet = None  # ptQuietWatch
+        self._before = None  # ptStep that has just ended
+        self._judged = []  # (name of a step, begin, its ptStep, rate, tests) that wait for their usage
+        self.disproved = 0  # expectations and guards, of all steps
         self._logs = None
         self._volume = None
         self._volume_steps = 0
@@ -289,6 +360,9 @@ class ptGrowthSuite:
             help="start no new round after this time (minutes), default: no limit")
         add('--pause', type=float, default=2,
             help="pause before each step of a test that has no pause of its own (seconds), default %default")
+        add('--settle', type=float, default=ptSettle.most,
+            help="wait for the work after a step at most so long, see quiet of run() (seconds), 0 to only make the "
+                 "pause, default %default")
         add('--metrics-url', default=metrics_url,
             help="VictoriaMetrics of PerfTracker, empty to collect no metrics, default '%default'")
         add('--grafana-url', default=grafana_url, help="for the links in the job, default '%default'")
@@ -296,6 +370,12 @@ class ptGrowthSuite:
             add('--profile', default=profiles.default, choices=list(profiles),
                 help="limits of the CPU, memory and disk of the containers, default %default. They are listed below")
             self.parser.format_epilog = lambda formatter: profiles.help()  # optparse would join the lines of epilog
+        if limits:
+            add('--environment', default=limits.thisEnvironment(),
+                help="whose limits of the results to use, default is this computer: %default")
+            unknown = limits.profiles - set(profiles or ())
+            if unknown:
+                raise ValueError("the limits have unknown profiles: %s" % ', '.join(sorted(unknown)))
         self.suite.addOptions(self.parser)
 
     def parse(self, args=None):
@@ -380,7 +460,8 @@ class ptGrowthSuite:
         """
         self._run_dashboard = dashboard
 
-    def run(self, tests, after_round=None, problems=None, logs=None, start=0, volume=None):
+    def run(self, tests, after_round=None, problems=None, logs=None, start=0, volume=None, guards=None,
+            quiet=None):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
 
@@ -397,9 +478,21 @@ class ptGrowthSuite:
                       the first step, after each of the first 10 steps, then about once a minute, and at the end. It is
                       always between the steps, so it does not spoil their results. If it is slow, then it is called
                       less often
+        guards      - [ptExpect] about the test itself, checked for every step: the load client has enough CPU, nothing
+                      else loads the computer. If one is disproved, then the results of the step say nothing about the
+                      tested system: PerfTracker shows them as not valid. See perftrackerlib.expect. The verdicts
+                      arrive after each round. They need --metrics-url, without it nothing is measured. They do not
+                      change the errors of the tests and the exit code
+        quiet       - names of the containers of the tested system: ["perf_server", "perf_database"]. Then each step
+                      waits after its pause until they are quiet: their CPU and disk are near the level before the first
+                      step. It takes from half a second up to --settle, or up to `settle` of the step before.
+                      PerfTracker shows the tests that started too early. The pause can be short then: --pause 0
         """
+        self._quiet = ptQuietWatch(ptDockerLoad(quiet)) if quiet and self.options.settle else None
+        self._before = None
         self._after_round = after_round
         self._problems = problems
+        self._guards = list(guards) if guards else None
         self._logs = logs
         self._volume = volume
         self._volume_steps, self._volume_due = 0, 0
@@ -458,11 +551,14 @@ class ptGrowthSuite:
         options = self.options
         started = time.monotonic()
         rounds = self._plan(tests, start)
+        self._checkLimits()
         self._done, self._total = 0, sum(len(step.charts) for steps in rounds for _, _, step in steps)
         logging.info("the plan: %d rounds, %d results" % (len(rounds), self._total))
         # Only a whole upload has the plan. Without it, the charts of the first round have no final X axis
         self._upload()
         self._measureVolume(is_step=False)
+        if self._quiet:
+            self._quiet.start()
         for number, steps in enumerate(rounds, 1):
             size = steps[0][1]
             minutes = (time.monotonic() - started - pausedSec()) / 60
@@ -482,7 +578,7 @@ class ptGrowthSuite:
                     self._done += len(step.charts)
             finally:
                 # After an error, the job keeps the results until now
-                self._metrics.sendUsage()
+                self._judge(self._metrics.sendUsage())
                 # A server that is down for a while must not end a long run, the next upload has all the results
                 self._upload_failed = self._upload(must_succeed=False) is False
                 self._finishRound()
@@ -490,8 +586,9 @@ class ptGrowthSuite:
         self._measureVolume(is_step=False)
         if self._upload_failed:
             self._upload()  # the last chance, and the run must fail if the results are not saved
-        logging.info("finished in %.1f min, %d results with errors" % (
-            (time.monotonic() - started) / 60, self.failed))
+        logging.info("finished in %.1f min, %d results with errors%s" % (
+            (time.monotonic() - started) / 60, self.failed,
+            ", %d expectations disproved" % self.disproved if self.disproved else ""))
         return 1 if self.failed else 0
 
     def _finishRound(self):
@@ -522,8 +619,11 @@ class ptGrowthSuite:
                         expectedGrowth(step.expected, step.threshold, bool(step.strict), step.tolerance)
                     checkStyle(step.style)
                     expectedSpeedup(step.speedup)
+                    step.rulesOf()
                     steps.append((test, size, step))
                     for chart in step.charts:
+                        if tuple(chart) not in categories:
+                            self._showCode(step, *chart)
                         categories.setdefault(tuple(chart), []).append(step.x or self._category(size))
                 size += test.grows(self.options)
             if not steps:
@@ -537,6 +637,36 @@ class ptGrowthSuite:
         charts = sorted(categories, key=lambda chart: groups.index(chart[0]))
         self._ranks = {chart: rank for rank, chart in enumerate(charts, 1)}
         return rounds
+
+    def _showCode(self, step, group, tag, result=None):
+        """Tells where the rules of a chart are written"""
+        places = step.codeOf(result)
+        for guard in self._guards or ():
+            places['expect: ' + guard.what] = [guard.code]
+        if 'limit' not in places and self._limitOf(group, tag) is not None:
+            places['limit'] = [self._limits.code]
+        growth = {name: getattr(result, name, None) or getattr(step, name) for name in ('expected', 'threshold')}
+        self.suite.code.addRules(group, tag, places, {k: v for k, v in growth.items() if v is not None})
+
+    def _limitOf(self, group, tag):
+        if not self._limits:
+            return None
+        return self._limits.of(tag, group, self.options.environment, self.profile.name if self.profile else None)
+
+    def _checkLimits(self):
+        """Tells how many charts have a limit, and which names of the table fit no chart: it can be a mistake"""
+        if not self._limits:
+            return
+        charts = list(self._ranks)
+        profile = self.profile.name if self.profile else None
+        found = sum(self._limitOf(*chart) is not None for chart in charts)
+        logging.info("%d of %d charts have a limit in the environment '%s'%s" % (
+            found, len(charts), self.options.environment, " with the profile '%s'" % profile if profile else ""))
+        names = {name for layer in self._limits.at(self.options.environment, profile) for name in layer}
+        unused = sorted(name for name in names
+                        if not any(self._limits.isChart(name, tag, group) for group, tag in charts))
+        if unused:
+            logging.warning("these limits fit no chart of this run: %s" % ', '.join(unused))
 
     def _category(self, size):
         return '%d %s' % (size, self.unit)
@@ -553,9 +683,18 @@ class ptGrowthSuite:
     def _reportCurrent(self):
         self.suite.setCurrentTest(**(self._current or {'tag': None}))
 
+    def _wait(self, pause):
+        """Returns what is known about the noise, for the tests of the next step"""
+        if not self._quiet:
+            time.sleep(pause)
+            return None
+        before = self._before
+        settle = before.settle if before and before.settle else ptSettle(most=self.options.settle)
+        return self._quiet.wait(pause, before.name if before else '', settle)
+
     def _runStep(self, step, size):
         # The tested system finishes its background work, and the steps are easy to tell apart in Grafana
-        time.sleep(self.options.pause if step.pause is None else step.pause)
+        noise = self._wait(self.options.pause if step.pause is None else step.pause)
         self._current = {'tag': step.name, 'group': step.charts[0][0] if step.charts else None,
                          'category': step.x or self._category(size), 'description': step.description}
         self._reportCurrent()
@@ -566,6 +705,7 @@ class ptGrowthSuite:
         finally:
             self._current = None
             self._reportCurrent()
+            self._before = step
         run_end = time.time()
         if {(result.group, result.tag) for result in results} != {tuple(chart) for chart in step.charts}:
             logging.warning("step '%s' gave other charts than planned, the progress is not exact" % step.name)
@@ -583,8 +723,28 @@ class ptGrowthSuite:
         tests = []
         for result in results:
             result.errors += len(problems)
-            tests.append(self._addResult(step, result, size, begin, end))
+            tests.append(self._addResult(step, result, size, begin, end, noise))
         self._attachLogs(step, tests, begin, end)
+        if self.suite._uploaded:  # the first round can take long, and people look at it already
+            self.suite.code.upload(every=60)
+        if step.expect or self._guards:
+            duration = (end - begin).total_seconds()
+            loops = max(result.loops for result in results)
+            self._judged.append((step.name, begin, step, loops / duration if loops and duration > 0 else None, tests))
+
+    def _judge(self, usages):
+        """Gives the verdicts of the expectations to the tests of the last steps, by the usage of these steps"""
+        usages = {(name, begin): usage for name, begin, usage in usages}
+        judged, self._judged = self._judged, []
+        for name, begin, step, rate, tests in judged:
+            # Without metrics, or if they have failed for this step, nothing is measured, and the tests keep it so
+            found = pt_expect.judge(step.expect, self._guards, usages.get((name, begin)), rate)
+            wrong = pt_expect.summary(found)
+            self.disproved += len(wrong)
+            if wrong:
+                logging.warning("step '%s': %s" % (name, '; '.join(wrong)))
+            for test in tests:
+                test.expectations = found
 
     @staticmethod
     def _datetime(moment):
@@ -593,12 +753,13 @@ class ptGrowthSuite:
             moment = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc)
         return moment.astimezone()
 
-    def _addResult(self, step, result, size, begin, end):
+    def _addResult(self, step, result, size, begin, end, noise=None):
         self.failed += bool(result.errors)
         expected, threshold, strict, tolerance = step.growthOf(result)
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
                                                  " ERRORS: %s" % result.errors if result.errors else ""))
         style = result.style.over(step.style) if result.style else step.style
+        limit = self._limitOf(result.group, result.tag)
         speedup = step.speedup if result.speedup is None and not result.less_better else result.speedup
         test = ptTest(
             result.tag, group=result.group, category=step.x or self._category(size), metrics=result.metrics,
@@ -606,8 +767,13 @@ class ptGrowthSuite:
             duration_sec=(result.end - result.begin).total_seconds(), begin=begin, end=end,
             attribs={key: str(value) for key, value in result.attribs.items()},
             description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold,
-            strict=strict, style=style, speedup=speedup, tolerance=tolerance)
+            strict=strict, style=style, speedup=speedup, tolerance=tolerance,
+            limit=result.limit if limit is None else limit,
+            expectations=pt_expect.judge(step.expect, self._guards), rules=step.rulesOf(result), noise=noise)
+        test._code = None  # it is here, and not in the suite
         rank = self._ranks.get((result.group, result.tag))
+        if not self._points.get(rank):  # the first point of the chart
+            self._showCode(step, result.group, result.tag, result)
         if rank:
             self._points[rank] = self._points.get(rank, 0) + 1
             test.seq_num = rank * MAX_ROUNDS + self._points[rank]

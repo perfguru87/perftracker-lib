@@ -22,6 +22,8 @@ from dataclasses import dataclass
 
 import requests
 
+from perftrackerlib.expect import unitOf
+
 # The names of the containers that the dashboard of a whole run knows. Each suite has its own ones, so that the
 # containers of two suites can exist together: `event_broker_perf_client`. The metrics of a run have only its containers
 CONTAINERS = {
@@ -223,6 +225,18 @@ def p95(expression, seconds):
     """The 95th percentile of all values during the last seconds. The first rate needs one window of samples"""
     span = max(STEP_SEC, seconds - RATE_WINDOW_SEC)
     return "quantile_over_time(0.95, (%s)[%dms:%dms])" % (expression, round(span * 1000), round(STEP_SEC * 1000))
+
+
+def values(measured):
+    """
+    The answer of measure() for perftrackerlib.expect: {(panel, series): (value, unit)}. A share is in percents, and
+    the unit is as a person reads it
+    """
+    found = {}
+    for chart, series, value in measured:
+        unit = series.right or chart.unit
+        found[(chart.title, series.name)] = (value * 100 if unit == "percentunit" else value, unitOf(unit))
+    return found
 
 
 def measure(victoria, run, begin, end, containers=None):

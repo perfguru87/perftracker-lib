@@ -25,6 +25,8 @@ import shlex
 import shutil
 import subprocess
 
+from perftrackerlib.code import mountedPath, usedScript
+
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pt.js')
 SECRET_WORDS = ('token', 'password', 'passwd', 'secret', 'api_key', 'apikey', 'credential')
 # Longer parameters, such as a list of users, are not shown in the command line for people
@@ -60,6 +62,7 @@ class ptK6:
         self.tags = tags or {}
         self.on_start = on_start
         self.on_log = on_log
+        self._local = {}  # {script: its path on this computer or None}
         self._k6_results_dir = container_results_dir if container else self.results_dir
         os.makedirs(self.results_dir, exist_ok=True)
 
@@ -105,6 +108,7 @@ class ptK6:
             cmd += ['--tag', '%s=%s' % (key, value)]
         cmd.append(join(self.scripts_dir, script))
 
+        self._showCode(join(self.scripts_dir, script))
         cmdline = self._cmdlineForPeople(join(self.scripts_dir, script), params)
         if self.on_start:
             self.on_start(cmdline)
@@ -131,6 +135,13 @@ class ptK6:
             logging.warning("k6: %s" % line[:300])
         with open(summary, encoding='utf-8') as f:
             return ptK6Run(json.load(f), cmdline, process.returncode != EXIT_THRESHOLDS)
+
+    def _showCode(self, path):
+        """PerfTracker shows the script next to the command. A container has it from a folder of this computer"""
+        if path not in self._local:
+            self._local[path] = mountedPath(self.container, path) if self.container else path
+        if self._local[path]:
+            usedScript(self._local[path], path, self.container)
 
     @staticmethod
     def _logLine(level, message):
