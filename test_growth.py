@@ -15,8 +15,12 @@ import unittest
 from unittest import mock
 
 from perftrackerlib import growth
-from perftrackerlib.client import ptHost, ptRuntimeException
+from perftrackerlib.client import ptHost, ptJsonEncoder, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
+from perftrackerlib.expect import ptExpect
+from perftrackerlib.limits import ptResultLimits
+from perftrackerlib.rules import ptScaling
+from perftrackerlib.settle import ptSettle
 from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptSizes, ptStep, ptStyle, splitBatch
 
 BEGIN = 1767323045.5  # 2026-01-02 03:04:05.5 UTC
@@ -69,6 +73,7 @@ class GrowthTest(unittest.TestCase):
             self.addCleanup(patch.stop)
             if patch.attribute == 'ptRunMetrics':
                 self.metrics = started.return_value
+                self.metrics.sendUsage.return_value = []
         # basicConfig() must not print the messages of the suites here
         patch = mock.patch.object(logging, 'basicConfig')
         patch.start()
@@ -120,6 +125,100 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual([(call[0]) for call in self.metrics.method_calls if call[0] in ('start', 'stop')],
                          ['start', 'stop'])
         self.assertEqual(self.metrics.sendUsage.call_count, 3)
+
+    def test_rules_and_noise(self):
+        class Search:
+            def grows(self, options):
+                return 0
+
+            def steps(self, options, size):
+                yield ptStep('search', self.measure, [('Search', 'rate'), ('Search', 'latency')], slower={20: 60},
+                             scaling=ptScaling(8, 0.5), because='why', settle=ptSettle(most=100))
+                yield ptStep('count', lambda: [ptResult('Search', 'count', 1, 'ms')], [('Search', 'count')], pause=1)
+
+            def measure(self):
+                yield ptResult('Search', 'rate', 50, 'rows/sec')
+                yield ptResult('Search', 'latency', 7, 'ms', slower={})
+
+        suite = self.suite('--pause', '0', '--settle', '7', target=20)
+        with mock.patch.object(growth, 'ptDockerLoad') as load, mock.patch.object(growth, 'ptQuietWatch') as watch:
+            wait = watch.return_value.wait
+            wait.side_effect = lambda pause, after, settle: {'quiet': True, 'wait': pause, 'after': after}
+            suite.run([Write(self.log), Search()], quiet=['server', 'database'])
+        load.assert_called_once_with(['server', 'database'])
+        self.assertEqual([(call[1][0], call[1][1], call[1][2].most) for call in wait.mock_calls[:5]], [
+            (0, '', 7), (0, 'write 1', 7), (0, 'write 2', 7), (1, 'search', 100), (0, 'count', 7)])
+        rate, latency, count = [test for test in suite.suite.tests if test.group == 'Search'][:3]
+        scaling = {'until': 8, 'efficiency': 0.5}
+        self.assertEqual(rate.rules, {'slower': {'20': 60}, 'scaling': scaling, 'because': {'slower': 'why'}})
+        self.assertEqual((latency.rules, count.rules), ({'scaling': scaling}, None))
+        self.assertEqual((rate.noise['after'], latency.noise['after'], count.noise['after']),
+                         ('write 2', 'write 2', 'search'))
+        # Without the names of the containers there is only the pause
+        suite = self.suite('--pause', '0', target=20)
+        suite.run([Write(self.log)])
+        self.assertEqual({test.noise for test in suite.suite.tests}, {None})
+
+    def test_wrong_rules_stop_the_plan(self):
+        class Search(Read):
+            def steps(self, options, size):
+                yield ptStep('read', self.measure, [('Read', 'read')], slower={})
+                yield ptStep('read 2', self.measure, [('Read', 'read')], errors_allowed=-1)
+
+        with self.assertRaises(ValueError):
+            self.suite().run([Write(self.log), Search()])
+        self.assertEqual(self.log, [])
+
+    def test_expectations(self):
+        class Search:
+            def grows(self, options):
+                return 0
+
+            def steps(self, options, size):
+                yield ptStep('search', self.measure, [('Search', 'rate'), ('Search', 'latency')], expect=[
+                    ptExpect('Rows read', 'scanned', '<', 10, per_request=True, because='it uses the index')])
+                yield ptStep('count', lambda: [ptResult('Search', 'count', 1, 'ms')], [('Search', 'count')])
+
+            def measure(self):
+                yield ptResult('Search', 'rate', 50, 'rows/sec', begin=BEGIN, end=BEGIN + 4, loops=200)
+                yield ptResult('Search', 'latency', 7, 'ms', begin=BEGIN, end=BEGIN + 4)
+
+        def usage():
+            """Round 1: 2000 rows per second with 50 requests per second. Round 2: the metrics have failed"""
+            calls = [call[1] for call in self.metrics.addStep.mock_calls]
+            if len(calls) > 4:
+                return []
+            return [(name, begin, {('Rows read', 'scanned'): (2000.0, 'per second'),
+                                   ('CPU: client', 'throttled'): (0.0, '%')}) for name, _, begin, _ in calls]
+
+        self.metrics.sendUsage.side_effect = usage
+        suite = self.suite(target=20)
+        guards = [ptExpect('CPU: client', 'throttled', '=', 0, because='the client must not limit the load')]
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertEqual(suite.run([Write(self.log), Search()], guards=guards), 0)
+        tests = [test for test in suite.suite.tests if test.group == 'Search']
+        self.assertEqual([test.tag for test in tests], ['rate', 'latency', 'count'] * 2)
+        rate, latency, count = tests[:3]
+        self.assertEqual(rate.expectations, latency.expectations)
+        self.assertEqual(rate.expectations, [
+            {'what': 'Rows read: scanned, per request', 'op': '<', 'bound': 10, 'unit': 'per request',
+             'because': 'it uses the index', 'guard': False, 'value': 40.0, 'verdict': 'disproved'},
+            {'what': 'CPU: client: throttled', 'op': '=', 'bound': 0, 'unit': '%',
+             'because': 'the client must not limit the load', 'guard': True, 'value': 0.0, 'verdict': 'proved'}])
+        # A step without expectations has only the guards of the run
+        self.assertEqual([(e['what'], e['verdict']) for e in count.expectations],
+                         [('CPU: client: throttled', 'proved')])
+        self.assertEqual({e['verdict'] for test in tests[3:] for e in test.expectations}, {'not_measured'})
+        self.assertEqual(suite.disproved, 1)
+        self.assertIn("step 'search': Rows read: scanned, per request is 40 per request, expected < 10",
+                      logs.output[0])
+        self.assertIn('"verdict": "disproved"', json.dumps(tests[0], cls=ptJsonEncoder))
+
+    def test_no_expectations(self):
+        suite = self.suite()
+        suite.run([Write(self.log), Read()])
+        self.assertTrue(all(test.expectations is None for test in suite.suite.tests))
+        self.assertNotIn('expectations', json.dumps(suite.suite.tests[0], cls=ptJsonEncoder))
 
     def test_plan(self):
         suite = self.suite()
@@ -504,6 +603,47 @@ class GrowthTest(unittest.TestCase):
             suite.suite.registerHost.assert_called_once_with(host)
             suite.suite.addNode.assert_called_once_with(host)
             self.assertEqual((suite.suite.product_name, suite.suite.product_ver), ('product', 'v1'))
+
+    def test_limits(self):
+        class Search:
+            def grows(self, options):
+                return 0
+
+            def steps(self, options, size):
+                charts = [('Search', name) for name in ('rate', 'latency', 'size')]
+                yield ptStep('search', self.measure, charts, expected='flat')
+
+            def measure(self):
+                yield ptResult('Search', 'rate', 5, 'rows/sec')
+                yield ptResult('Search', 'latency', 7, 'ms', less_better=True, limit=9)
+                yield ptResult('Search', 'size', 7, 'MB', limit=1)
+
+        limits = ptResultLimits({'common': {'rate': 1, 'late*': 200}, 'environments': {'lab-*': {
+            'common': {'latency': 50, 'typo': 1}, 'profiles': {'small': {'latency': 80}}}}})
+        profiles = ptProfiles({'profiles': {'small': {'db': {'cpus': 1}}, 'large': {'db': {'cpus': 2}}}})
+
+        def run(*args, **kwargs):
+            suite = self.suite(*args, **dict({'limits': limits, 'profiles': profiles}, **kwargs))
+            with self.assertLogs(level='INFO') as logs:
+                suite.run([Write(self.log), Search()])
+            expected = {test.tag: test.expected for test in suite.suite.tests}
+            found = [expected[tag] and expected[tag].get('limit') for tag in ('rate', 'latency', 'size')]
+            return found, '\n'.join(logs.output)
+
+        self.assertEqual(run('--environment', 'lab-1')[0], [1, 80, 1])
+        found, log = run('--environment', 'lab-1', '--profile', 'large')
+        self.assertEqual(found, [1, 50, 1])
+        self.assertIn("4 of 6 charts have a limit in the environment 'lab-1' with the profile 'large'", log)
+        self.assertIn('these limits fit no chart of this run: typo', log)
+        found, log = run('--environment', 'home')
+        self.assertEqual(found, [1, 200, 1])
+        self.assertNotIn('fit no chart', log)
+        # Without the table, or without limits for this place, the suite works as before
+        for none in (None, ptResultLimits({}), ptResultLimits({'environments': {'other': {'common': {'rate': 3}}}})):
+            self.assertEqual(run(limits=none)[0], [None, 9, 1])
+        self.assertIn('no such option', self.error('--environment', 'lab-1', limits=None))
+        with self.assertRaisesRegex(ValueError, 'unknown profiles: tiny'):
+            self.suite(limits=ptResultLimits({'profiles': {'tiny': {}}}), profiles=profiles)
 
     def test_profiles(self):
         profiles = ptProfiles({'profiles': {'small': {'db': {'cpus': 1}},

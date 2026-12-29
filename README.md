@@ -417,6 +417,11 @@ sys.exit(suite.run([Insert(), Search()]))
 
 - **Say how the values should grow:** `ptStep(..., expected="flat")`. PerfTracker then finds the bad charts itself, see below.
 - **Say how much faster more workers must be:** `ptStep(..., speedup={8: 4, 64: 12})`, see below.
+- **Say how much slower it may be with more data, and what more workers must give:** `ptStep(..., slower={500000: 60})` and
+  `ptStep(..., scaling=ptScaling(until=8, efficiency=0.5))`, see below.
+- **Wait for the work after a step, and not for a fixed time:** `suite.run(..., quiet=["perf_server", "perf_database"])`, see below.
+- **Say what the load of the tested system should be, and why:** `ptStep(..., expect=[ptExpect(...)])`, and
+  `suite.run(..., guards=[...])` for the test itself, see below.
 - **Say how to draw a chart:** `ptStep(..., style=ptStyle(line="dashed"))`, see below.
 
 See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
@@ -467,6 +472,43 @@ suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metr
 - It does not change the status and the errors of the tests, and the exit code of the suite.
 - An old server ignores it.
 
+### Say which results are good enough, for each computer and profile
+
+`expected` checks the shape of a chart, and a chart can be flat and too slow. `limit` is the worst result that is still fine:
+
+```python
+suite.addTest(ptTest("Get an order, latency", scores=[latency], metrics="ms", less_better=True, expected="flat", limit=50))
+```
+
+A good limit of a big server is a bad one of a laptop. So a growth suite can have a table of limits, by the environment and the
+profile of the containers. It can be in a file, then `limits=ptResultLimits.load("limits.json")`:
+
+```python
+from perftrackerlib.limits import ptResultLimits
+
+suite = ptGrowthSuite(..., profiles=profiles, limits=ptResultLimits({
+    "common": {"Get an order, latency*": 200},                      # everywhere
+    "profiles": {"small": {"Get an order, latency*": 100}},         # with this profile, on any computer
+    "environments": {"lab-*": {                                     # on these computers
+        "common": {"Get an order, latency*": 50},                   # with any profile
+        "profiles": {"small": {"Get an order, latency*": 80, "Create an order, rate*": 4000}},
+    }},
+}))
+```
+
+- **All of it is optional.** Without a limit for this computer or profile the suite works as before, and PerfTracker checks the
+  shape of the charts.
+- **The stronger one** is the one that knows more about the place: environment and profile, then environment, profile, `common`.
+- **An environment** is the name of the computer without its domain. For a computer with a random name, for example in a cloud, use
+  `--environment lab-cloud`.
+- **A chart** is the tag of its tests, or `group / tag`. `*` is any text. If several names of a section fit, the last one is used.
+- **The limit** is in the units of the chart: the highest result with `less_better`, else the lowest one. `None` is no limit.
+- One result over its limit is a problem, `tolerance` is not used for it.
+- The log of the suite tells how many charts have a limit in this place, and which names of the table fit no chart.
+- A limit without `expected` works with PerfTracker 1.0.0-alpha.16 or newer. Together they need 1.0.0-alpha.19, an older server
+  checks only the shape then.
+- Another suite can ask for a limit itself: `ptTest(..., limit=limits.of(tag, group, profile="small"))`.
+
 ### Say how much faster more workers must be
 
 There is no good default for it, it depends on the test and on the machine, so PerfTracker checks it only if the suite says it:
@@ -484,6 +526,103 @@ for workers in (1, 8, 64):
   `ptResult(..., speedup=...)` is for one result. Better is lower for a latency: `{8: 0.5}` allows it to be two times higher.
 - It does not change the status of the tests and the exit code of the suite, like `expected`.
 - It needs PerfTracker 1.0.0-alpha.15 or newer. An older server ignores it.
+
+### Say in numbers what is fine: more data, workers, connections and errors
+
+`expected` is about the shape of a chart. These are about its numbers, and PerfTracker shows each one in the table of the job:
+
+```python
+from perftrackerlib.rules import ptConnections, ptScaling
+
+ptStep("Search orders, 8 workers", ...,
+       slower={500000: 60, 1000000: 130}, because="the page has 50 rows, only the index gets deeper",
+       scaling=ptScaling(until=8, efficiency=0.5, because="3 short queries, the database has 4 CPUs"))
+ptStep("Connect a shop", ..., dimension="connections",
+       connections=ptConnections(hold=50000, because="2 GB of the server / 40 KB of a connection"))
+```
+
+- **`slower`:** with 500,000 orders a request may be 60% slower than at the start, and with 1,000,000 orders 130%. It does not
+  matter if it gets slower evenly, or fast in the beginning and slowly later. It works for a rate and for a latency: a rate that is
+  two times lower is 100% slower. If only one of the results of a step needs it, give it to `ptResult`, or `slower={}` to the others.
+- **`scaling`:** with N workers the rate must be at least `rate of one worker * min(N, until) * efficiency`, here 4 times higher with 8
+  workers or more. The test must also run with one worker.
+- **`connections`:** so many connections must be open without a failed one.
+- **`errors_allowed`:** the part of the requests that may fail, in %. By default 0.01.
+- **`dimension`** says what grows along the X axis, if its unit does not: `data`, `workers` or `connections`.
+- Take the numbers from a requirement or from a model of your product. With the numbers of the last run, a test only says
+  that nothing has changed.
+- Without the growth model: `ptTest(..., rules=perftrackerlib.rules.expectedRules(slower={500000: 60}))`.
+- They do not change the errors of the tests and the exit code of the suite. They need PerfTracker 1.0.0-alpha.21 or newer, an
+  older server ignores them.
+
+### Show the code of the rules and of the load in PerfTracker
+
+The library sends the source code of the suite with the job. So the page of a job shows how each rule is configured (`View code` in
+the details of an expectation), and the script that a command of a test runs (`View test code`):
+
+- The files are the loaded Python files of the git checkout of the suite, the scripts of `ptK6`, and the files that these scripts
+  import. Installed packages are not sent. A script in a container is found by the folder that is mounted there.
+- The place of a rule is the constant that has it (`SCALING = ptScaling(...)`), and the `ptStep`, `ptResult` or `ptTest` that uses it.
+- If another program makes the load, tell where its code is:
+  `suite.code.addScript("clients/main.py", seen="/app/main.py", container="perf_client")`. With `ptGrowthSuite` it is
+  `suite.suite.code`.
+- Everybody who can open the job can read the code. Full paths of this computer are hidden, and a text in quotes that is assigned to a
+  name like `password`, `token` or `secret` becomes `***`. Other secrets are not found: do not write them in the code.
+- `--pt-no-code` or `suite.code.off()` sends nothing. It needs PerfTracker 1.0.0-alpha.21 or newer, an older server refuses the file and
+  the run goes on.
+
+### Do not let the work of one test go into the next one
+
+After many writes, a database still writes its files and cleans up. A fixed pause is too long after most tests, and too short after
+some of them. With the names of the containers, a growth suite waits until they are quiet:
+
+```python
+suite.run(tests, quiet=["perf_server", "perf_database"])
+```
+
+- Quiet means that the CPU and the disk of the containers are near their level before the first step, for half a second:
+  at most 0.2 CPU cores and 5 MB/s more.
+- The pause (`--pause`, `ptStep(..., pause=...)`) is the shortest wait. `--settle` is the longest one, 30 seconds by default, then the
+  next step starts anyway. `ptStep(..., settle=ptSettle(most=120))` is for the wait after this step.
+- PerfTracker shows which tests did not start in quiet (1.0.0-alpha.21 or newer).
+- It asks Docker on this computer. Without it, there is only the pause.
+
+### Say what the tested system should do during a test, and why
+
+A result is a number. An expectation says what the tested system should do to give it. A run then proves it or
+disproves it:
+
+```python
+from perftrackerlib.expect import ptExpect
+
+yield ptStep("Get an order, 8 workers", ..., expected="flat", expect=[
+    ptExpect("Disk requests: database", "reads", "<", 500, because="the order is read from the cache"),
+    ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="it is found by its key"),
+])
+```
+
+A guard is an expectation about the test itself. If it is disproved, then the results of the step say nothing about the
+tested system, and PerfTracker shows them as not valid:
+
+```python
+suite.run(tests, guards=[
+    ptExpect("CPU: client", "% of all CPUs", "<", 20, because="the client has 4 of 16 CPUs, and must not be the limit"),
+])
+```
+
+- **The first two arguments** are the title of a panel and the name of a series of the dashboard of a run in Grafana,
+  see `perftrackerlib/metrics/usage.py`. With your own containers, the panels have their names: `CPU: web server`.
+- **The value** is the 95th percentile of the series during the load of the step. A share is in percents: 70 is 70%.
+- **`per_request=True`** divides the value by the rate of the step, so the bound is for one request. The rate is the
+  highest `loops` of the results of the step, divided by its time. Without `loops` it is not measured.
+- **The reason** is the model of the author. When the expectation is disproved, it says what to look at.
+- **The verdicts** are `proved`, `disproved`, and `not_measured` if the run has no such series, for example without
+  `--metrics-url`. They arrive after each round, because the metrics need some seconds. A disproved one is a warning
+  in the log.
+- All results of a step get the expectations of the step and the guards of the run.
+- It does not change the errors of the tests and the exit code of the suite, like `expected`.
+- Without the growth model: `ptTest(..., expectations=perftrackerlib.expect.judge(expect, guards, usage))`.
+- It needs PerfTracker 1.0.0-alpha.17 or newer. An older server ignores it.
 
 ### Say how to draw a chart
 

@@ -184,17 +184,24 @@ class ptRunMetrics:
     def sendUsage(self):
         """
         Sends what the containers and this computer did during the steps since the last call. It takes several seconds,
-        and must not run during a test, so call it from time to time between the tests
+        and must not run during a test, so call it from time to time between the tests.
+
+        Returns [(name, begin, usage)] of these steps, where usage is the answer of usage.values(), to check the
+        expectations of the steps. Without metrics it is empty
         """
         steps, self._steps = self._steps, []
         if not steps:
-            return
+            return []
         time.sleep(SAMPLES_DELAY_SEC)
+        found = []
         for name, size, begin, end in steps:
+            measured = usage.measure(self.victoria, self.run_id, begin, end, self._containers)
             self.victoria.trySend(''.join(
                 self.victoria.line('perf_usage', value, {
                     'step': name, 'size': size, 'panel': chart.title, 'series': series.name}, end)
-                for chart, series, value in usage.measure(self.victoria, self.run_id, begin, end, self._containers)))
+                for chart, series, value in measured))
+            found.append((name, begin, usage.values(measured)))
+        return found
 
     def updateLinks(self):
         """The links of the job show the time from its begin until now. Call it before suite.upload()"""

@@ -12,6 +12,7 @@ import optparse
 import platform
 import requests
 import json
+import math
 import datetime
 import uuid
 import inspect
@@ -36,6 +37,8 @@ from optparse import OptionParser, OptionGroup
 
 from perftrackerlib import heartbeat as pt_heartbeat
 from perftrackerlib import lock as pt_lock
+from perftrackerlib.code import ptCode, here
+from perftrackerlib.expect import checkExpectations
 from perftrackerlib.redact import ptRedact
 from perftrackerlib.helpers.tee import Tee
 from perftrackerlib.helpers.decorators import cached_property
@@ -369,17 +372,25 @@ _GROWTH_RE = re.compile(r'flat|linear-growing|linear-stick|zero|(below|above)-(-
 MAX_THRESHOLD = 1000
 
 
-def expectedGrowth(growth, threshold=None, strict=False, tolerance=None):
+def expectedGrowth(growth, threshold=None, strict=False, tolerance=None, limit=None, less_better=False):
     """
     Checks how the values of a chart are expected to change, and returns it as the server needs it. See ptTest
 
         expectedGrowth('flat', 10)               # {'growth': 'flat', 'threshold': 10}
         expectedGrowth('flat', 10, strict=True)  # {'growth': 'flat', 'threshold': 10, 'strict': True}
         expectedGrowth('flat', tolerance=0)      # {'growth': 'flat', 'tolerance': 0}
+        expectedGrowth('flat', limit=50)         # {'growth': 'flat', 'limit': 50}
+        expectedGrowth(None, limit=50, less_better=True)  # {'growth': 'below-50', 'tolerance': 0}
 
     Returns None if nothing is expected. Raises AssertionError if there is no such growth
     """
     _check(isinstance(strict, bool), "strict must be True or False: %r" % (strict,))
+    _check(limit is None or (type(limit) in (int, float) and math.isfinite(limit)),
+           "limit must be a number in the units of the test: %r" % (limit,))
+    if growth is None and limit is not None and threshold is None and not strict and tolerance is None:
+        # Nothing is known about the shape. All servers know this form
+        text = '%.9f' % limit
+        return {'growth': '%s-%s' % ('below' if less_better else 'above', text.rstrip('0').rstrip('.')), 'tolerance': 0}
     if growth is None:
         _check(threshold is None, "a threshold needs the expected growth, for example expected='flat'")
         _check(not strict, "strict needs the expected growth, for example expected='flat'")
@@ -389,6 +400,8 @@ def expectedGrowth(growth, threshold=None, strict=False, tolerance=None):
            "expected must be flat, linear-growing, linear-stick, zero, below-X or above-X, where X is a number: %r" %
            (growth,))
     result = {'growth': growth}
+    if limit is not None:
+        result['limit'] = limit
     if strict:
         result['strict'] = True
     if tolerance is not None:
@@ -484,7 +497,8 @@ class ptTest:
                  loops=None, scores=None, deviations=None, category=None, metrics="loops/sec",
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
                  begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
-                 threshold=None, strict=False, style=None, speedup=None, tolerance=None):
+                 threshold=None, strict=False, style=None, speedup=None, tolerance=None, expectations=None,
+                 limit=None, rules=None, noise=None):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -528,6 +542,11 @@ class ptTest:
                       fine too, the next one can be in the zone again. Always a problem are the 3 last points together,
                       and a point that is 3 times worse than expected. 0 marks every point out of the zone. It needs
                       PerfTracker 1.0.0-alpha.16, an older server ignores it and marks every point
+        limit       - the worst result that is still fine, in the units of the test: the highest one if less_better,
+                      else the lowest one. `expected` alone checks only the shape of the chart, so a result can be slow
+                      everywhere and still as expected. One result over the limit is a problem. With `expected` it needs
+                      PerfTracker 1.0.0-alpha.19, an older server ignores it then. See perftrackerlib.limits for the
+                      limits of different computers and profiles
         speedup     - how many times better than with one worker the result must be with more workers: {8: 4, 64: 12}
                       means at least 4 times better with 8 workers, and 12 times with 64. Better is a higher result,
                       or a lower one if less_better. The server compares the tests with the same tag but for the number,
@@ -537,6 +556,15 @@ class ptTest:
         style       - how to draw the chart of this test, instead of the defaults of PerfTracker:
                       ptStyle(line='dashed'). The latest test of a line on a chart decides. A server
                       that does not know it ignores it
+        expectations - what the suite expects from the load of the tested system during the test, with the verdicts:
+                      the answer of perftrackerlib.expect.judge(). ptGrowthSuite sets it from ptStep(expect=...) and
+                      run(guards=...). It needs PerfTracker 1.0.0-alpha.17, an older server ignores it
+        rules       - what the suite expects in numbers: how much slower with more data, what more workers give, how
+                      many connections it holds, how many errors are allowed. The answer of
+                      perftrackerlib.rules.expectedRules(). It needs PerfTracker 1.0.0-alpha.21, an older server
+                      ignores it
+        noise       - if the tested system was quiet before the test, the answer of
+                      perftrackerlib.settle.ptQuietWatch.wait(). ptGrowthSuite sets it. The same servers know it
 
         seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
         in the order of the numbers of their first tests. To choose another order, set it before addTest()
@@ -563,12 +591,16 @@ class ptTest:
         self.end = end if end else datetime.datetime.now()
         self.duration_sec = int(duration_sec)
         self.status = status
-        self.expected = expectedGrowth(expected, threshold, strict, tolerance)
+        self.expected = expectedGrowth(expected, threshold, strict, tolerance, limit, less_better)
         self.speedup = expectedSpeedup(speedup)
+        self.expectations = checkExpectations(expectations)
+        self.rules = rules
+        self.noise = noise
         checkStyle(style)
         # A dict: ptJsonEncoder skips False and 0 of an object
         self.style = style.fields() or None if style else None
 
+        self._code = here()  # ptGrowthSuite knows better, and removes it
         self._auto_end = end
         self._auto_begin = begin
         self._run_begin = None  # of the first execute()
@@ -1002,6 +1034,7 @@ class ptSuite:
         self._stderr_filename = None
         self._stdout_artifact = None
         self._stderr_artifact = None
+        self._code = ptCode(self)
         self._attached = {}  # {(uuid of the job or of a node, file name): ptArtifact} from attachFile()
 
         self._heartbeat_enabled = heartbeat
@@ -1218,6 +1251,11 @@ class ptSuite:
         return self._clean(json.dumps(test, cls=ptJsonEncoder))
 
     @property
+    def code(self):
+        """The ptCode: the source code of the suite that PerfTracker shows. See perftrackerlib.code"""
+        return self._code
+
+    @property
     def redact(self):
         """
         The ptRedact that hides the full paths of this computer in everything that goes to the server or to the file of
@@ -1336,6 +1374,10 @@ class ptSuite:
 
     def addTest(self, test):
         assert isinstance(test, ptTest)
+        if test._code and not self.code.hasChart(test.group, test.tag):
+            self.code.addRules(test.group, test.tag, {rule: [test._code] for rule in ('test',) + tuple(
+                name for name, value in (('expected', test.expected), ('speedup', test.speedup),
+                                         *(test.rules or {}).items()) if value is not None and name != 'because')})
         added_test = self.getTest(tag=test.tag, group=test.group, category=test.category)
         if added_test is None:
             if isinstance(test.seq_num, int):
@@ -1573,6 +1615,8 @@ class ptSuite:
                 raise
             logging.warning("the results are not uploaded to perftracker, the next upload has them too: %s" % e)
             result = False
+        if self._uploaded:
+            self.code.upload()
         self._pauseAfterUpload()
         return result
 
@@ -1657,6 +1701,9 @@ class ptSuite:
         g.add_option("--pt-keep-paths", action="store_true",
                      help="Send the full paths of this computer as they are. By default the folder of the git checkout "
                           "becomes its name, and the home folder becomes '~'")
+        g.add_option("--pt-no-code", action="store_true",
+                     help="Do not send the source code of the suite, so perftracker can't show how a rule is "
+                          "configured and what a command runs")
         g.add_option("--pt-no-live-output", action="store_true",
                      help="Do not send what this process prints to stdout and stderr, so the job has no 'Test output'")
         option_parser.add_option_group(g)
@@ -1707,6 +1754,8 @@ class ptSuite:
             self._live_results = False
         if _exists(options, 'pt_no_live_output'):
             self._live_output = False
+        if _exists(options, 'pt_no_code'):
+            self.code.off()
         if _exists(options, 'pt_keep_paths'):
             self._redact = None
         if _exists(options, 'pt_lock'):

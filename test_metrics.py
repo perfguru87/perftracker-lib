@@ -238,14 +238,19 @@ class MetricsTest(unittest.TestCase):
         metrics = self.metrics(containers={'web server': 'name="web"'})
         metrics.addStep('Search', 1000, BEGIN, END)
         self.server.lines.clear()
-        metrics.sendUsage()
+        self.assertEqual(metrics.sendUsage(), [('Search', BEGIN, {('CPU: web server', 'user'): (2.0, 'cores')})])
         labels = '{run="11111111",step="Search",size="1000",panel="CPU: web server",series="user"}'
         self.assertEqual(self.server.lines, ['perf_usage%s 2.0 %d' % (labels, END_MS)])
         self.assertIn({'quantile_over_time(0.95, (sum(rate(container_cpu_user_seconds_total{run="11111111",name="web"}'
                        '[1s])))[9000ms:500ms])'}, [set(query['query']) for query in self.server.queries])
         self.server.queries.clear()
-        metrics.sendUsage()  # only the new steps
+        self.assertEqual(metrics.sendUsage(), [])  # only the new steps
         self.assertEqual(self.server.queries, [])
+        # A share is in percents for the expectations, and stays a share in the metrics
+        self.server.value = lambda query: '0.25' if 'container_cpu_usage' in query and 'web' in query else None
+        metrics.addStep('Search', 2000, BEGIN, END)
+        self.assertEqual(metrics.sendUsage(), [('Search', BEGIN, {('CPU: web server', '% of all CPUs'): (25.0, '%')})])
+        self.assertIn(' 0.25 ', self.server.lines[-1])
 
     def test_no_metrics(self):
         metrics = run.ptRunMetrics(self.suite, None, None)
