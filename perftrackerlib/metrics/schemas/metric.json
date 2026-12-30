@@ -1,0 +1,49 @@
+{
+  "$id": "gts://gts.pt.perftracker.core.metric.v1~",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Metric",
+  "description": "What a suite can expect from the load of the tested system during a test. It is a series of the dashboard of a run",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The GTS identifier"
+    },
+    "group": {
+      "type": "string",
+      "description": "Its name in Python before the point: db.cache_read. The metrics of a container are for each part of the tested system: container('server').cpu_user",
+      "enum": ["container", "host", "docker_host", "db"]
+    },
+    "code": {
+      "type": "string",
+      "description": "Its name in Python after the point",
+      "pattern": "^[a-z][a-z_]*$"
+    },
+    "panel": {
+      "type": "string",
+      "description": "The title of the panel in Grafana. {part} is the part of the tested system: server, database, client",
+      "minLength": 1
+    },
+    "series": {
+      "type": "string",
+      "description": "The name of the series in the panel",
+      "minLength": 1
+    },
+    "unit": {
+      "type": "string",
+      "description": "The unit of a bound, empty for a number of things. A share is in percents, from 0 to 100",
+      "enum": ["", "%", "cores", "bytes", "seconds", "per second", "bytes per second", "packets per second"]
+    },
+    "per_request": {
+      "type": "boolean",
+      "description": "Does it make sense for one request? It does for work, for example rows, and not for a level, for example memory"
+    },
+    "description": {
+      "type": "string",
+      "description": "What it means",
+      "minLength": 1
+    }
+  },
+  "required": ["id", "group", "code", "panel", "series", "unit", "per_request", "description"]
+}

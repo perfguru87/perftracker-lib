@@ -19,6 +19,10 @@ libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/metrics/host.py", 0),
         ("perftrackerlib/metrics/usage.py", 0),
         ("perftrackerlib/metrics/run.py", 0),
+        ("perftrackerlib/metrics/metric.py", 0),
+        ("perftrackerlib/metrics/names.py", 0),
+        ("perftrackerlib/metrics/__main__.py", 0),
+        ("perftrackerlib/units.py", 0),
         ("perftrackerlib/metrics/dashboards.py", 0),
         ("perftrackerlib/helpers/tee.py", 100),
         ("perftrackerlib/helpers/ptshell.py", 50),
@@ -87,12 +91,12 @@ def coverage_one(lib, coverage_target):
 
 def test_all():
     csopts = "--max-line-length=120 --ignore=E402"
-    test_one("pycodestyle %s *.py" % csopts)
+    test_one("pycodestyle %s *.py tools/generate-metric-names.py" % csopts)
     for lib, _ in libs:
         test_one("pycodestyle %s \"%s\"" % (csopts, os.path.join(root, lib)))
 
     test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_expect "
-             "test_limits test_rules test_containers test_redact" % sys.executable)
+             "test_catalog test_limits test_rules test_containers test_redact" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:

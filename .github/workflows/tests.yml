@@ -35,6 +35,13 @@ jobs:
       - name: Install the package and the test tools
         run: python -m pip install ".[test]"
 
+      # It checks the catalog of the metrics. It is not on PyPI yet, and one Python version is enough
+      - name: Install gts-python
+        if: matrix.python == '3.14'
+        run: >
+          python -m pip install
+          "git+https://github.com/GlobalTypeSystem/gts-python.git@3bb477e474d884e916307f59f38029a2686df374#subdirectory=gts"
+
       - name: Start a perftracker server
         run: |
           docker build -t perftracker "https://github.com/perfguru87/perftracker.git#$PERFTRACKER_REF"

@@ -25,9 +25,9 @@ KIT = """
 
 
     GUARDS = [
-        _expect("CPU: client", "throttled", "<", 1),
+        _expect("CPU: client", "user", "<", 1),
     ]
-    NO_DEADLOCKS = _expect("Locks", "deadlocks", "=", 0,
+    NO_DEADLOCKS = _expect("Locks and deadlocks", "deadlocks per second", "=", 0,
                            because="one order")
     SCALING = ptScaling(8, 0.5) if ptScaling else None
     STEADY = {"expected": "flat", "threshold": 30}
@@ -128,10 +128,11 @@ class CodeTest(unittest.TestCase):
         scaling = ('rules_kit.py', 'SCALING', 'SCALING = ptScaling(8, 0.5) if ptScaling else None', 1)
         self.assertEqual(shown('rate', 'scaling'), [scaling, step])
         self.assertEqual(shown('rate', 'slower'), [('main.py', 'SLOWER', 'SLOWER = {200: 60}', 1), step])
-        self.assertEqual(shown('rate', 'expect: Locks: deadlocks'), [
-            ('rules_kit.py', 'NO_DEADLOCKS', 'NO_DEADLOCKS = _expect("Locks", "deadlocks", "=", 0,', 2), step])
-        self.assertEqual(shown('rate', 'expect: CPU: client: throttled'), [
-            ('rules_kit.py', '', '_expect("CPU: client", "throttled", "<", 1),', 1)])
+        self.assertEqual(shown('rate', 'expect: Locks and deadlocks: deadlocks per second'), [
+            ('rules_kit.py', 'NO_DEADLOCKS',
+             'NO_DEADLOCKS = _expect("Locks and deadlocks", "deadlocks per second", "=", 0,', 2), step])
+        self.assertEqual(shown('rate', 'expect: CPU: client: user'), [
+            ('rules_kit.py', '', '_expect("CPU: client", "user", "<", 1),', 1)])
         # Two constants are in the call, and the result has the second one
         result = ('main.py', '', 'yield ptResult("g", "latency", 1, "ms", less_better=True, loops=1,', 2)
         self.assertEqual(shown('latency', 'expected'), [

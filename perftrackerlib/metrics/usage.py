@@ -10,6 +10,9 @@ ptRunMetrics. So one dot of these charts belongs to one test, and has the same X
 
 The dashboards are in https://github.com/perfguru87/perftracker, they find `perf_usage` by the titles of the charts and
 the names of the series. So generate them again after a change here.
+
+A new series also needs an entry in schemas/metrics.json, so that a suite can expect something from it. Run
+tools/generate-metric-names.py after that.
 """
 
 __author__ = "perfguru87@gmail.com"

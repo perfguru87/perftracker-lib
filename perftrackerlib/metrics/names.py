@@ -1,0 +1,251 @@
+#!/usr/bin/env python
+
+"""
+The names of everything that a suite can expect from the load of the tested system. An editor completes them:
+
+    from perftrackerlib.metrics.names import container, db
+
+    ptExpect(db.rows_scanned.per_request < 100, because="a page has 50 rows, found by an index")
+    ptExpect(container("server").memory_percent < 80, because="there is room for a peak")
+
+`python3 -m perftrackerlib.metrics` prints them all.
+
+This file is generated from schemas/metrics.json by tools/generate-metric-names.py, do not change it.
+"""
+
+__author__ = "perfguru87@gmail.com"
+__copyright__ = "Copyright 2026, The PerfTracker project"
+__license__ = "MIT"
+
+from perftrackerlib.metrics.metric import ptMetric
+
+
+class container:
+    """A part of the tested system: container('server'), 'database' or 'client'"""
+
+    def __init__(self, part: str):
+        self.cpu_user = ptMetric(
+            'CPU: %s' % part, 'user', 'cores', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_user.v1')
+        """CPU cores that its own code uses. Unit: cores"""
+        self.cpu_system = ptMetric(
+            'CPU: %s' % part, 'system', 'cores', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_system.v1')
+        """CPU cores that the kernel uses for it: network, disk, memory. Unit: cores"""
+        self.cpu_percent = ptMetric(
+            'CPU: %s' % part, '% of all CPUs', '%', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_percent.v1')
+        """Its CPU, as a share of all CPUs of the Docker host and not of its own limit. Unit: %"""
+        self.memory_used = ptMetric(
+            'Memory: %s' % part, 'used', 'bytes', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_used.v1')
+        """Memory that it can't give back. Unit: bytes"""
+        self.memory_file_cache = ptMetric(
+            'Memory: %s' % part, 'file cache', 'bytes', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_file_cache.v1')
+        """Files that the kernel keeps in memory for it. It can give them back. Unit: bytes"""
+        self.memory_percent = ptMetric(
+            'Memory: %s' % part, 'used, % of the limit', '%', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_percent.v1')
+        """Its memory, as a share of its limit, or of the memory of the Docker host if it has none. Unit: %"""
+        self.disk_read = ptMetric(
+            'Disk traffic: %s' % part, 'read', 'bytes per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_read.v1')
+        """What it reads from the disk. Unit: bytes per second"""
+        self.disk_written = ptMetric(
+            'Disk traffic: %s' % part, 'written', 'bytes per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_written.v1')
+        """What it writes to the disk. Unit: bytes per second"""
+        self.disk_reads = ptMetric(
+            'Disk requests: %s' % part, 'reads', 'per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_reads.v1')
+        """How many times it reads from the disk. Unit: per second"""
+        self.disk_writes = ptMetric(
+            'Disk requests: %s' % part, 'writes', 'per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_writes.v1')
+        """How many times it writes to the disk. Unit: per second"""
+        self.disk_waiting = ptMetric(
+            'Disk requests: %s' % part, 'time waiting', '%', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_waiting.v1')
+        """Share of the time when some process of it waited for the disk. Unit: %"""
+        self.network_received = ptMetric(
+            'Network: %s' % part, 'received', 'bytes per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_network_received.v1')
+        """What it receives. Unit: bytes per second"""
+        self.network_sent = ptMetric(
+            'Network: %s' % part, 'sent', 'bytes per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_network_sent.v1')
+        """What it sends. Unit: bytes per second"""
+        self.network_packets = ptMetric(
+            'Network: %s' % part, 'packets, both ways', 'packets per second', True,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_network_packets.v1')
+        """Packets that it receives and sends. Unit: packets per second"""
+
+
+class host:
+    """The whole computer that runs the test"""
+
+    cpu_user = ptMetric(
+        'CPU: host', 'user', 'cores', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_cpu_user.v1')
+    """CPU cores that the programs of the computer use. Unit: cores"""
+    cpu_system = ptMetric(
+        'CPU: host', 'system', 'cores', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_cpu_system.v1')
+    """CPU cores that its kernel uses. Unit: cores"""
+    cpu_percent = ptMetric(
+        'CPU: host', '% of all CPUs', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_cpu_percent.v1')
+    """The used CPU, as a share of all CPUs of the computer. Unit: %"""
+    memory_used = ptMetric(
+        'Memory: host', 'used', 'bytes', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_memory_used.v1')
+    """The used memory of the computer. Unit: bytes"""
+    memory_swap = ptMetric(
+        'Memory: host', 'swap', 'bytes', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_memory_swap.v1')
+    """Memory that was moved to the disk. Unit: bytes"""
+    memory_percent = ptMetric(
+        'Memory: host', 'used, % of all', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_memory_percent.v1')
+    """The used memory, as a share of all memory of the computer. Unit: %"""
+    disk_read = ptMetric(
+        'Disk traffic: host', 'read', 'bytes per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_read.v1')
+    """What the computer reads from the disk. Unit: bytes per second"""
+    disk_written = ptMetric(
+        'Disk traffic: host', 'written', 'bytes per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_written.v1')
+    """What the computer writes to the disk. Unit: bytes per second"""
+    disk_space_percent = ptMetric(
+        'Disk traffic: host', 'space used', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_space_percent.v1')
+    """The used space of the disk. Unit: %"""
+    disk_reads = ptMetric(
+        'Disk requests: host', 'reads', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_reads.v1')
+    """How many times the computer reads from the disk. Unit: per second"""
+    disk_writes = ptMetric(
+        'Disk requests: host', 'writes', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_writes.v1')
+    """How many times the computer writes to the disk. Unit: per second"""
+    disk_at_once = ptMetric(
+        'Disk requests: host', 'at the same time', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_at_once.v1')
+    """Average number of requests to the disk that wait or run"""
+
+
+class docker_host:
+    """The computer or the virtual machine that runs Docker"""
+
+    disk_queue = ptMetric(
+        'Disk queue of the Docker host', 'queue', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_disk_queue.v1')
+    """Average number of requests to the disk that wait or run. All containers share one disk"""
+
+
+class db:
+    """PostgreSQL"""
+
+    commits = ptMetric(
+        'Transactions', 'commits', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_commits.v1')
+    """Transactions that are done. Unit: per second"""
+    rollbacks = ptMetric(
+        'Transactions', 'rollbacks', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rollbacks.v1')
+    """Transactions that are cancelled. Unit: per second"""
+    rows_inserted = ptMetric(
+        'Rows written', 'inserted', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_inserted.v1')
+    """New rows. Unit: per second"""
+    rows_updated = ptMetric(
+        'Rows written', 'updated', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_updated.v1')
+    """Changed rows. Unit: per second"""
+    rows_deleted = ptMetric(
+        'Rows written', 'deleted', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_deleted.v1')
+    """Deleted rows. Unit: per second"""
+    rows_by_index = ptMetric(
+        'Rows read', 'by index', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_by_index.v1')
+    """Rows that are found by an index. Unit: per second"""
+    rows_scanned = ptMetric(
+        'Rows read', 'scanned', 'per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_scanned.v1')
+    """Rows that are read by scans of tables, and entries that are read from indexes. If it is much more than the rows
+    of an answer, an index is missing. Unit: per second"""
+    cache_read = ptMetric(
+        'Cache', 'read from disk', 'bytes per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_cache_read.v1')
+    """Data that is not in the own cache of PostgreSQL. It can still be in the file cache of the kernel, see
+    container('database').disk_read for the disk itself. Unit: bytes per second"""
+    cache_hits = ptMetric(
+        'Cache', 'cache hits', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_cache_hits.v1')
+    """Share of the data that is in the own cache of PostgreSQL. Unit: %"""
+    wal_written = ptMetric(
+        'WAL', 'written', 'bytes per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_wal_written.v1')
+    """What is written to the write-ahead log. Unit: bytes per second"""
+    size = ptMetric(
+        'Database size', 'all databases', 'bytes', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_size.v1')
+    """The size of all databases on the disk. Unit: bytes"""
+    connections_active = ptMetric(
+        'Connections', 'active', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_connections_active.v1')
+    """Connections that run a query"""
+    connections_idle = ptMetric(
+        'Connections', 'idle', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_connections_idle.v1')
+    """Connections that do nothing"""
+    connections_idle_in_transaction = ptMetric(
+        'Connections', 'idle in transaction', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_connections_idle_in_transaction.v1')
+    """Connections that do nothing and keep a transaction open, with its locks"""
+    locks = ptMetric(
+        'Locks and deadlocks', 'locks', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_locks.v1')
+    """Locks that exist at the same time"""
+    deadlocks = ptMetric(
+        'Locks and deadlocks', 'deadlocks per second', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_deadlocks.v1')
+    """Transactions per second that waited for each other, so that one of them was cancelled"""
+    read_time = ptMetric(
+        'Time to read blocks', 'read time', 'seconds', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_read_time.v1')
+    """Seconds per second that all connections wait for data that is not in the own cache of PostgreSQL. It needs
+    track_io_timing. Unit: seconds"""
+    temp_written = ptMetric(
+        'Temporary files', 'written', 'bytes per second', True,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_temp_written.v1')
+    """Data of sorts and joins that does not fit the memory of a query. Unit: bytes per second"""
+    checkpoints_by_time = ptMetric(
+        'Checkpoints', 'by time, per minute', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_checkpoints_by_time.v1')
+    """Checkpoints because it is time for the next one, it is normal"""
+    checkpoints_by_wal = ptMetric(
+        'Checkpoints', 'by WAL size, per minute', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_checkpoints_by_wal.v1')
+    """Checkpoints because the write-ahead log is full: too much is written for max_wal_size"""
+
+
+GROUPS = (host, docker_host, db)
+
+
+def _metrics(group):
+    return {name: metric for name, metric in vars(group).items() if isinstance(metric, ptMetric)}
+
+
+def byCode(parts):
+    """{name in Python: ptMetric} with the containers of these parts of the tested system"""
+    groups = [("container('%s')" % part, container(part)) for part in parts]
+    groups += [(group.__name__, group) for group in GROUPS]
+    return {'%s.%s' % (name, code): m for name, group in groups for code, m in _metrics(group).items()}
+
+
+def byName(parts):
+    """{(panel, series): ptMetric}, see byCode()"""
+    return {(m.panel, m.series): m for m in byCode(parts).values()}

@@ -1,0 +1,472 @@
+[
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_user.v1",
+    "group": "container",
+    "code": "cpu_user",
+    "panel": "CPU: {part}",
+    "series": "user",
+    "unit": "cores",
+    "per_request": true,
+    "description": "CPU cores that its own code uses"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_system.v1",
+    "group": "container",
+    "code": "cpu_system",
+    "panel": "CPU: {part}",
+    "series": "system",
+    "unit": "cores",
+    "per_request": true,
+    "description": "CPU cores that the kernel uses for it: network, disk, memory"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_percent.v1",
+    "group": "container",
+    "code": "cpu_percent",
+    "panel": "CPU: {part}",
+    "series": "% of all CPUs",
+    "unit": "%",
+    "per_request": false,
+    "description": "Its CPU, as a share of all CPUs of the Docker host and not of its own limit"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_used.v1",
+    "group": "container",
+    "code": "memory_used",
+    "panel": "Memory: {part}",
+    "series": "used",
+    "unit": "bytes",
+    "per_request": false,
+    "description": "Memory that it can't give back"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_file_cache.v1",
+    "group": "container",
+    "code": "memory_file_cache",
+    "panel": "Memory: {part}",
+    "series": "file cache",
+    "unit": "bytes",
+    "per_request": false,
+    "description": "Files that the kernel keeps in memory for it. It can give them back"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_percent.v1",
+    "group": "container",
+    "code": "memory_percent",
+    "panel": "Memory: {part}",
+    "series": "used, % of the limit",
+    "unit": "%",
+    "per_request": false,
+    "description": "Its memory, as a share of its limit, or of the memory of the Docker host if it has none"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_read.v1",
+    "group": "container",
+    "code": "disk_read",
+    "panel": "Disk traffic: {part}",
+    "series": "read",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What it reads from the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_written.v1",
+    "group": "container",
+    "code": "disk_written",
+    "panel": "Disk traffic: {part}",
+    "series": "written",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What it writes to the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_reads.v1",
+    "group": "container",
+    "code": "disk_reads",
+    "panel": "Disk requests: {part}",
+    "series": "reads",
+    "unit": "per second",
+    "per_request": true,
+    "description": "How many times it reads from the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_writes.v1",
+    "group": "container",
+    "code": "disk_writes",
+    "panel": "Disk requests: {part}",
+    "series": "writes",
+    "unit": "per second",
+    "per_request": true,
+    "description": "How many times it writes to the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_disk_waiting.v1",
+    "group": "container",
+    "code": "disk_waiting",
+    "panel": "Disk requests: {part}",
+    "series": "time waiting",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when some process of it waited for the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_network_received.v1",
+    "group": "container",
+    "code": "network_received",
+    "panel": "Network: {part}",
+    "series": "received",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What it receives"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_network_sent.v1",
+    "group": "container",
+    "code": "network_sent",
+    "panel": "Network: {part}",
+    "series": "sent",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What it sends"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_network_packets.v1",
+    "group": "container",
+    "code": "network_packets",
+    "panel": "Network: {part}",
+    "series": "packets, both ways",
+    "unit": "packets per second",
+    "per_request": true,
+    "description": "Packets that it receives and sends"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_cpu_user.v1",
+    "group": "host",
+    "code": "cpu_user",
+    "panel": "CPU: host",
+    "series": "user",
+    "unit": "cores",
+    "per_request": true,
+    "description": "CPU cores that the programs of the computer use"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_cpu_system.v1",
+    "group": "host",
+    "code": "cpu_system",
+    "panel": "CPU: host",
+    "series": "system",
+    "unit": "cores",
+    "per_request": true,
+    "description": "CPU cores that its kernel uses"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_cpu_percent.v1",
+    "group": "host",
+    "code": "cpu_percent",
+    "panel": "CPU: host",
+    "series": "% of all CPUs",
+    "unit": "%",
+    "per_request": false,
+    "description": "The used CPU, as a share of all CPUs of the computer"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_memory_used.v1",
+    "group": "host",
+    "code": "memory_used",
+    "panel": "Memory: host",
+    "series": "used",
+    "unit": "bytes",
+    "per_request": false,
+    "description": "The used memory of the computer"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_memory_swap.v1",
+    "group": "host",
+    "code": "memory_swap",
+    "panel": "Memory: host",
+    "series": "swap",
+    "unit": "bytes",
+    "per_request": false,
+    "description": "Memory that was moved to the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_memory_percent.v1",
+    "group": "host",
+    "code": "memory_percent",
+    "panel": "Memory: host",
+    "series": "used, % of all",
+    "unit": "%",
+    "per_request": false,
+    "description": "The used memory, as a share of all memory of the computer"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_read.v1",
+    "group": "host",
+    "code": "disk_read",
+    "panel": "Disk traffic: host",
+    "series": "read",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What the computer reads from the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_written.v1",
+    "group": "host",
+    "code": "disk_written",
+    "panel": "Disk traffic: host",
+    "series": "written",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What the computer writes to the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_space_percent.v1",
+    "group": "host",
+    "code": "disk_space_percent",
+    "panel": "Disk traffic: host",
+    "series": "space used",
+    "unit": "%",
+    "per_request": false,
+    "description": "The used space of the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_reads.v1",
+    "group": "host",
+    "code": "disk_reads",
+    "panel": "Disk requests: host",
+    "series": "reads",
+    "unit": "per second",
+    "per_request": true,
+    "description": "How many times the computer reads from the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_writes.v1",
+    "group": "host",
+    "code": "disk_writes",
+    "panel": "Disk requests: host",
+    "series": "writes",
+    "unit": "per second",
+    "per_request": true,
+    "description": "How many times the computer writes to the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.host_disk_at_once.v1",
+    "group": "host",
+    "code": "disk_at_once",
+    "panel": "Disk requests: host",
+    "series": "at the same time",
+    "unit": "",
+    "per_request": false,
+    "description": "Average number of requests to the disk that wait or run"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_disk_queue.v1",
+    "group": "docker_host",
+    "code": "disk_queue",
+    "panel": "Disk queue of the Docker host",
+    "series": "queue",
+    "unit": "",
+    "per_request": false,
+    "description": "Average number of requests to the disk that wait or run. All containers share one disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_commits.v1",
+    "group": "db",
+    "code": "commits",
+    "panel": "Transactions",
+    "series": "commits",
+    "unit": "per second",
+    "per_request": true,
+    "description": "Transactions that are done"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rollbacks.v1",
+    "group": "db",
+    "code": "rollbacks",
+    "panel": "Transactions",
+    "series": "rollbacks",
+    "unit": "per second",
+    "per_request": true,
+    "description": "Transactions that are cancelled"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_inserted.v1",
+    "group": "db",
+    "code": "rows_inserted",
+    "panel": "Rows written",
+    "series": "inserted",
+    "unit": "per second",
+    "per_request": true,
+    "description": "New rows"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_updated.v1",
+    "group": "db",
+    "code": "rows_updated",
+    "panel": "Rows written",
+    "series": "updated",
+    "unit": "per second",
+    "per_request": true,
+    "description": "Changed rows"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_deleted.v1",
+    "group": "db",
+    "code": "rows_deleted",
+    "panel": "Rows written",
+    "series": "deleted",
+    "unit": "per second",
+    "per_request": true,
+    "description": "Deleted rows"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_by_index.v1",
+    "group": "db",
+    "code": "rows_by_index",
+    "panel": "Rows read",
+    "series": "by index",
+    "unit": "per second",
+    "per_request": true,
+    "description": "Rows that are found by an index"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_rows_scanned.v1",
+    "group": "db",
+    "code": "rows_scanned",
+    "panel": "Rows read",
+    "series": "scanned",
+    "unit": "per second",
+    "per_request": true,
+    "description": "Rows that are read by scans of tables, and entries that are read from indexes. If it is much more than the rows of an answer, an index is missing"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_cache_read.v1",
+    "group": "db",
+    "code": "cache_read",
+    "panel": "Cache",
+    "series": "read from disk",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "Data that is not in the own cache of PostgreSQL. It can still be in the file cache of the kernel, see container('database').disk_read for the disk itself"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_cache_hits.v1",
+    "group": "db",
+    "code": "cache_hits",
+    "panel": "Cache",
+    "series": "cache hits",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the data that is in the own cache of PostgreSQL"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_wal_written.v1",
+    "group": "db",
+    "code": "wal_written",
+    "panel": "WAL",
+    "series": "written",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "What is written to the write-ahead log"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_size.v1",
+    "group": "db",
+    "code": "size",
+    "panel": "Database size",
+    "series": "all databases",
+    "unit": "bytes",
+    "per_request": false,
+    "description": "The size of all databases on the disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_connections_active.v1",
+    "group": "db",
+    "code": "connections_active",
+    "panel": "Connections",
+    "series": "active",
+    "unit": "",
+    "per_request": false,
+    "description": "Connections that run a query"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_connections_idle.v1",
+    "group": "db",
+    "code": "connections_idle",
+    "panel": "Connections",
+    "series": "idle",
+    "unit": "",
+    "per_request": false,
+    "description": "Connections that do nothing"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_connections_idle_in_transaction.v1",
+    "group": "db",
+    "code": "connections_idle_in_transaction",
+    "panel": "Connections",
+    "series": "idle in transaction",
+    "unit": "",
+    "per_request": false,
+    "description": "Connections that do nothing and keep a transaction open, with its locks"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_locks.v1",
+    "group": "db",
+    "code": "locks",
+    "panel": "Locks and deadlocks",
+    "series": "locks",
+    "unit": "",
+    "per_request": false,
+    "description": "Locks that exist at the same time"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_deadlocks.v1",
+    "group": "db",
+    "code": "deadlocks",
+    "panel": "Locks and deadlocks",
+    "series": "deadlocks per second",
+    "unit": "",
+    "per_request": false,
+    "description": "Transactions per second that waited for each other, so that one of them was cancelled"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_read_time.v1",
+    "group": "db",
+    "code": "read_time",
+    "panel": "Time to read blocks",
+    "series": "read time",
+    "unit": "seconds",
+    "per_request": true,
+    "description": "Seconds per second that all connections wait for data that is not in the own cache of PostgreSQL. It needs track_io_timing"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_temp_written.v1",
+    "group": "db",
+    "code": "temp_written",
+    "panel": "Temporary files",
+    "series": "written",
+    "unit": "bytes per second",
+    "per_request": true,
+    "description": "Data of sorts and joins that does not fit the memory of a query"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_checkpoints_by_time.v1",
+    "group": "db",
+    "code": "checkpoints_by_time",
+    "panel": "Checkpoints",
+    "series": "by time, per minute",
+    "unit": "",
+    "per_request": false,
+    "description": "Checkpoints because it is time for the next one, it is normal"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_checkpoints_by_wal.v1",
+    "group": "db",
+    "code": "checkpoints_by_wal",
+    "panel": "Checkpoints",
+    "series": "by WAL size, per minute",
+    "unit": "",
+    "per_request": false,
+    "description": "Checkpoints because the write-ahead log is full: too much is written for max_wal_size"
+  }
+]
