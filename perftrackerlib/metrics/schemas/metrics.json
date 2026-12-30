@@ -30,6 +30,26 @@
     "description": "Its CPU, as a share of all CPUs of the Docker host and not of its own limit"
   },
   {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_throttled.v1",
+    "group": "container",
+    "code": "cpu_throttled",
+    "panel": "CPU: {part}",
+    "series": "throttled",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the periods when its CPU limit stopped it. 0 if it has no limit"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_waiting.v1",
+    "group": "container",
+    "code": "cpu_waiting",
+    "panel": "CPU: {part}",
+    "series": "time waiting",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when some of its processes waited for a CPU"
+  },
+  {
     "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_used.v1",
     "group": "container",
     "code": "memory_used",
@@ -268,6 +288,46 @@
     "unit": "",
     "per_request": false,
     "description": "Average number of requests to the disk that wait or run. All containers share one disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_disk_busy.v1",
+    "group": "docker_host",
+    "code": "disk_busy",
+    "panel": "Disk queue of the Docker host",
+    "series": "busy",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when the busiest disk had requests"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_cpu.v1",
+    "group": "docker_host",
+    "code": "pressure_cpu",
+    "panel": "Pressure of the Docker host",
+    "series": "CPU",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when some process waited for a CPU. A container that waits because of its own limit counts too"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_disk.v1",
+    "group": "docker_host",
+    "code": "pressure_disk",
+    "panel": "Pressure of the Docker host",
+    "series": "disk",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when some process waited for a disk"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_memory.v1",
+    "group": "docker_host",
+    "code": "pressure_memory",
+    "panel": "Pressure of the Docker host",
+    "series": "memory",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when some process waited for memory"
   },
   {
     "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_commits.v1",

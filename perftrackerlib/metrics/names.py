@@ -36,6 +36,14 @@ class container:
             'CPU: %s' % part, '% of all CPUs', '%', False,
             'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_percent.v1')
         """Its CPU, as a share of all CPUs of the Docker host and not of its own limit. Unit: %"""
+        self.cpu_throttled = ptMetric(
+            'CPU: %s' % part, 'throttled', '%', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_throttled.v1')
+        """Share of the periods when its CPU limit stopped it. 0 if it has no limit. Unit: %"""
+        self.cpu_waiting = ptMetric(
+            'CPU: %s' % part, 'time waiting', '%', False,
+            'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_cpu_waiting.v1')
+        """Share of the time when some of its processes waited for a CPU. Unit: %"""
         self.memory_used = ptMetric(
             'Memory: %s' % part, 'used', 'bytes', False,
             'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.container_memory_used.v1')
@@ -142,6 +150,23 @@ class docker_host:
         'Disk queue of the Docker host', 'queue', '', False,
         'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_disk_queue.v1')
     """Average number of requests to the disk that wait or run. All containers share one disk"""
+    disk_busy = ptMetric(
+        'Disk queue of the Docker host', 'busy', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_disk_busy.v1')
+    """Share of the time when the busiest disk had requests. Unit: %"""
+    pressure_cpu = ptMetric(
+        'Pressure of the Docker host', 'CPU', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_cpu.v1')
+    """Share of the time when some process waited for a CPU. A container that waits because of its own limit counts too.
+    Unit: %"""
+    pressure_disk = ptMetric(
+        'Pressure of the Docker host', 'disk', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_disk.v1')
+    """Share of the time when some process waited for a disk. Unit: %"""
+    pressure_memory = ptMetric(
+        'Pressure of the Docker host', 'memory', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_memory.v1')
+    """Share of the time when some process waited for memory. Unit: %"""
 
 
 class db:

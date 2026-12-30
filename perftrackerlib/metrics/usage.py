@@ -102,7 +102,13 @@ def charts(e, containers=None, rows=None):
             Series("user", e.rate("container_cpu_user_seconds_total", name)),
             Series("system", e.rate("container_cpu_system_seconds_total", name)),
             Series("% of all CPUs", f'{e.rate("container_cpu_usage_seconds_total", name)} / {cores}', "percentunit"),
-        ]))
+            # Both are 0 while the container has enough CPU. cAdvisor has no periods for a container without a limit
+            Series("throttled", f'({e.rate("container_cpu_cfs_throttled_periods_total", name)} / '
+                                f'{e.rate("container_cpu_cfs_periods_total", name)}) or vector(0)', "percentunit"),
+            Series("time waiting", e.rate("container_pressure_cpu_waiting_seconds_total", name), "percentunit"),
+        ], "Throttled: share of the periods when the CPU limit of the container stopped it. Time waiting: share of "
+           "the time when some process waited for a CPU. If one of them is not 0 for the client, then the client "
+           "limits the load, and the result is not the limit of the server"))
 
     def memory(row: str, part: str):
         name = containers[part]
@@ -212,7 +218,16 @@ def charts(e, containers=None, rows=None):
     disk = 'device=~"[sv]d[a-z]+|nvme[0-9]+n[0-9]+"'
     found.append(Chart("PostgreSQL", "Disk queue of the Docker host", "short", [
         Series("queue", e.rate("node_disk_io_time_weighted_seconds_total", disk)),
-    ], "Average number of requests that wait or run. All containers share one disk."))
+        Series("busy", f'max(rate(node_disk_io_time_seconds_total{{{e._labels((disk,))}}}[{e.window}]))',
+               "percentunit"),
+    ], "Queue: average number of requests that wait or run. Busy: share of the time when the busiest disk had "
+       "requests. All containers share one disk."))
+    found.append(Chart("Host", "Pressure of the Docker host", "percentunit", [
+        Series("CPU", e.rate("node_pressure_cpu_waiting_seconds_total")),
+        Series("disk", e.rate("node_pressure_io_waiting_seconds_total")),
+        Series("memory", e.rate("node_pressure_memory_waiting_seconds_total")),
+    ], "Share of the time when some process waited for the resource. With a high one, the containers disturb "
+       "each other, and the results depend on the computer."))
 
     for part in containers:
         disk_requests("Disk requests of the containers", part)
