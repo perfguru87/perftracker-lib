@@ -67,6 +67,7 @@ from perftrackerlib.code import here
 from perftrackerlib.guards import (CLIENT, CLIENT_LOG, CONTAINERS, GUARDS, HOST, LOG_ERRORS, SERVER_LOG, THIS,
                                    countLogErrors, ptGuardMeter, runningContainers)
 from perftrackerlib.client import checkStyle, expectedGrowth, expectedSpeedup, ptHost, ptStyle, ptSuite, ptTest, ptVM
+from perftrackerlib.deployment import ptDeployment
 from perftrackerlib.metrics.metric import mistakes
 from perftrackerlib.metrics.names import byName
 from perftrackerlib.metrics.run import ptRunMetrics
@@ -328,6 +329,7 @@ class ptGrowthSuite:
         self.run_id = None
         self.failed = 0
         self.profile = None
+        self.nodes = {}  # of the containers of the profile, after describe(): {role: ptVM}
         self._profiles = profiles
         self._container_names = container_names
         self._limits = limits
@@ -420,7 +422,7 @@ class ptGrowthSuite:
         self.run_id = str(self.suite.uuid)[:8]
         return options
 
-    def describe(self, product, version=None, params=None, dashboards=None, docker=False):
+    def describe(self, product, version=None, params=None, dashboards=None, docker=False, deployment=None):
         """
         Adds the tested product, this computer, and the settings of the run to the job. Registers the computer on the
         page 'Hosts' of PerfTracker.
@@ -433,6 +435,10 @@ class ptGrowthSuite:
         docker     - True if the tested product runs in Docker on this computer. If Docker has a virtual machine, then
                      the job shows this machine inside of the computer, because the tests can use only its CPUs and
                      memory
+
+        deployment - ptDeployment: how the product is laid out. By default, with profiles, each container of the profile
+                     is a component with one instance, and the deployment is 'single-node'. self.nodes has the nodes
+                     of the containers for a deployment of your own. False sends none
 
         With profiles, the job also gets the profile, and the containers with their limits. The page of the job shows
         both. A comparison names its jobs after the profile, if only the profile differs.
@@ -462,7 +468,14 @@ class ptGrowthSuite:
         if machine:
             node = computer.addNode(machine)
         if self.profile:
-            self.profile.addNodes(node, self._container_names)
+            self.nodes = self.profile.addNodes(node, self._container_names)
+        if deployment is None and self.nodes:
+            deployment = ptDeployment()
+            for role, container in self.nodes.items():
+                # The name and the version come from the `software` of the node, when the suite sets it
+                deployment.add(role, nodes=[container])
+        if deployment:
+            self.suite.setDeployment(deployment)
         self._dashboards = dashboards or {}
         return node
 

@@ -42,6 +42,7 @@ import time
 
 import requests
 
+from perftrackerlib.configs import ptConfig
 from perftrackerlib.containers import ptContainersWatch, ptDocker, ptDockerException
 from perftrackerlib.metrics import collectors
 
@@ -331,6 +332,34 @@ class ptDockerStack:
             if any(text in low for text in self._stuck) or not stuck_only and (' warn ' in low or 'error' in low):
                 lines.append(line.strip())
         return lines
+
+    def configs(self, nodes=None, kernel=True, skip=()):
+        """
+        How Docker runs each container of the profile: the image, the command, the variables, the limits. And the
+        settings of the kernel that the containers share. Call it when the containers run, and give each one to
+        ptSuite.addConfig(). A container that does not run is left out with a warning.
+
+        nodes  - {role: ptEnvNode} of the containers, ptGrowthSuite.nodes after describe()
+        kernel - False for no settings of the kernel
+        skip   - the settings to leave out, as 'env.BUILD_*'. The ports that Docker has chosen are not there anyway
+        """
+        def inspect(container):
+            return json.loads(self.docker('inspect', container))[0]
+
+        found, nodes = [], nodes or {}
+        for role in self.profile.containers:
+            try:
+                found.append(ptConfig.fromDockerContainer(self.container(role), role, node=nodes.get(role), skip=skip,
+                                                          inspect=inspect))
+            except (ptDockerException, ValueError, IndexError) as e:
+                logging.warning("no configuration of the container of the %s: %s", role, e)
+        if kernel and found:
+            # Every container has the kernel of the computer, or of the virtual machine of Docker
+            reader = self.container(found[0].component)
+            config = ptConfig.fromKernel(lambda file: self.docker('exec', reader, 'cat', file), node=nodes.get('host'))
+            if len(config):
+                found.append(config)
+        return found
 
     # During the run
 

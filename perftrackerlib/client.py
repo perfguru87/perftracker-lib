@@ -58,6 +58,7 @@ PT_SERVER_DEFAULT_URL = "http://127.0.0.1:9000"
 # The longest texts that the server can store, it refuses the whole job if one of them is longer
 MAX_TEXT_LEN = 1024
 MAX_ARTIFACT_NAME_LEN = 128
+MAX_CONFIGS = 64  # of a job
 MAX_ARTIFACT_DESCRIPTION_LEN = 256
 # The server shows the logs of a test in the sidebar of its result, and stores them for this time
 LOG_KINDS = {'server': 'server_log', 'client': 'client_log'}
@@ -1016,6 +1017,12 @@ class ptSuite:
         # The limits that the tests ran with, for the page of the job: {'name': 'small', 'about': '2 vCPU and 8 GB'}.
         # The `about` is optional. ptGrowthSuite.describe() sets it. An older server ignores it
         self.env_profile = None
+        # How the product is laid out, and the settings of its parts: see setDeployment() and addConfig(). They are
+        # written here before the job is sent. An older server ignores them
+        self.deployment = None
+        self.configs = []
+        self._deployment = None
+        self._configs = []  # [(ptConfig, uuid of its attached file)]
         self.volume = None  # from setVolume()
         self.links = links if links else {}
 
@@ -1586,7 +1593,42 @@ class ptSuite:
     def _testKey(tag, group, category):
         return str(tag), str(group), str(category)
 
+    def setDeployment(self, deployment):
+        """
+        Tells how the tested product is laid out: its parts, their instances and modes, and the nodes they run on.
+        The page of the job shows it, and a comparison tells what differs.
+
+        deployment - perftrackerlib.deployment.ptDeployment, None for no deployment
+        """
+        self._deployment = deployment
+        self.deployment = None
+
+    def addConfig(self, config):
+        """
+        Adds the settings that a component ran with. The page of the job shows them, and a comparison tells which
+        settings differ. A configuration with the same component and name replaces the one before.
+
+        config - perftrackerlib.configs.ptConfig. If it has a `file`, the file is attached to the job, see attachFile()
+        """
+        key = (config.component, config.name)
+        if key not in [(old.component, old.name) for old, _ in self._configs] and len(self._configs) >= MAX_CONFIGS:
+            raise ptRuntimeException("a job has at most %d configurations" % MAX_CONFIGS)
+        artifact = None
+        if config.file:
+            artifact = self.attachFile(config.file, "Configuration of the %s" % config.component, node=config.node)
+        self._configs = [item for item in self._configs if (item[0].component, item[0].name) != key]
+        self._configs.append((config, artifact.uuid if artifact else None))
+        return config
+
+    def _describeProfiles(self):
+        """The deployment and the configurations as they are now: a suite can change them until the job is sent"""
+        if self._deployment is not None:
+            self.deployment = self._deployment.toDict()
+        if self._configs:
+            self.configs = [config.toDict(file) for config, file in self._configs]
+
     def toJson(self, pretty=False):
+        self._describeProfiles()
         if pretty:
             return self._clean(json.dumps(self, cls=ptJsonEncoder, indent=4, separators=(',', ': ')))
         return self._clean(json.dumps(self, cls=ptJsonEncoder))
