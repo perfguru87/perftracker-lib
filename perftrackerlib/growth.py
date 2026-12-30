@@ -64,7 +64,7 @@ from typing import Any, Callable, Optional
 from perftrackerlib.heartbeat import pausedSec
 from perftrackerlib import expect as pt_expect
 from perftrackerlib.code import here
-from perftrackerlib.guards import (CLIENT, CLIENT_LOG, CONTAINERS, GUARDS, HOST, LOG_ERRORS, SERVER_LOG, THIS,
+from perftrackerlib.guards import (CLIENT, CLIENT_LOG, CONTAINERS, FREE, GUARDS, HOST, LOG_ERRORS, SERVER_LOG, THIS,
                                    countLogErrors, ptGuardMeter, runningContainers)
 from perftrackerlib.client import checkStyle, expectedGrowth, expectedSpeedup, ptHost, ptStyle, ptSuite, ptTest, ptVM
 from perftrackerlib.deployment import ptDeployment
@@ -511,7 +511,8 @@ class ptGrowthSuite:
                       else loads the computer. If one is disproved, then the results of the step say nothing about the
                       tested system: PerfTracker shows them as not valid. See perftrackerlib.expect. By default it is
                       perftrackerlib.guards.GUARDS, which need no --metrics-url. An own list replaces them, and [] is
-                      none. They do not change the errors of the tests and the exit code
+                      none. They do not change the errors of the tests and the exit code. The ones of
+                      perftrackerlib.guards.LIMITS only make a verdict unsure, and need a container with a limit
         errors      - [ptExpect] about the errors that are not failed requests: lines in the logs of the step, see
                       `logs` and addLog(), and stopped containers, see `problems`. By default it is
                       perftrackerlib.guards.LOG_ERRORS, and [] is none
@@ -522,8 +523,10 @@ class ptGrowthSuite:
                       By default it is all containers of the profile except the load client, and [] is none
         """
         roles = list(self.profile.containers) if self.profile else []
+        tested = runningContainers(self._containerName(role) for role in roles if role != CLIENT_ROLE) if roles else []
         if quiet is None:
-            quiet = runningContainers(self._containerName(role) for role in roles if role != CLIENT_ROLE)
+            quiet = tested
+        tested += [name for name in quiet if name not in tested]
         self._quiet = ptQuietWatch(ptDockerLoad(quiet)) if quiet and self.options.settle else None
         self._before = None
         self._after_round = after_round
@@ -532,7 +535,12 @@ class ptGrowthSuite:
         self._guards = [] if is_off else self._measurable(roles) if guards is None else list(guards)
         self._errors = [] if is_off else list(LOG_ERRORS if errors is None else errors)
         client = self._containerName(CLIENT_ROLE) if CLIENT_ROLE in roles else None
-        self._meter = ptGuardMeter(client) if any(g.panel in (CLIENT, HOST, THIS) for g in self._guards) else None
+        self._meter = None
+        if any(g.panel in (CLIENT, HOST, THIS, FREE) for g in self._guards):
+            self._meter = ptGuardMeter(client, tested=tested)
+            if any(g.panel == FREE for g in self._guards):
+                limited = self._meter.limited()  # a container without a limit can't be held back by it
+                self._guards = [g for g in self._guards if g.panel != FREE or g.series in limited]
         self._logs = logs
         self._volume = volume
         self._volume_steps, self._volume_due = 0, 0
@@ -556,7 +564,7 @@ class ptGrowthSuite:
         found = [g for g in GUARDS if g.panel != THIS or sys.platform != 'linux']
         if CLIENT_ROLE in roles:
             return found
-        return [g for g in found if g.panel == THIS or g.panel == HOST and sys.platform == 'linux']
+        return [g for g in found if g.panel in (THIS, FREE) or g.panel == HOST and sys.platform == 'linux']
 
     def reportCommand(self, cmdline):
         """PerfTracker shows this command while the current step is running. Can be on_start of ptK6"""

@@ -7,7 +7,11 @@ off or changes it:
 
     suite.run(tests)                                                   # everything below
     suite.run(tests, guards=[g for g in GUARDS if g is not COMPUTER])  # without one of them
+    suite.run(tests, guards=[g for g in GUARDS if g not in LIMITS])    # without the ones about too low limits
     suite.run(tests, guards=[], errors=[])                             # nothing. The same as --no-guards
+
+LIMITS are the guards that make a verdict only unsure: a container is at its limit while the computer around it has much
+left, see perftrackerlib.starved. The result is right for this limit, but the product can probably do more.
 
 They need no VictoriaMetrics: ptGuardMeter asks Docker and the kernel before and after each step, which takes about 0.1
 seconds and is not a part of the load. So a value is an average of the whole step. Only the memory of the load client is
@@ -30,8 +34,9 @@ import threading
 import time
 
 from perftrackerlib.expect import ptExpect
-from perftrackerlib.metrics.names import docker_host, errors, load_client, this_computer
+from perftrackerlib.metrics.names import docker_host, errors, load_client, this_computer, unused
 from perftrackerlib.settle import ptDockerLoad
+from perftrackerlib.starved import CPU, MEMORY, UNUSED, cpuLimit, ptLimitMeter, usedMemory
 
 CLIENT, HOST, THIS, ERRORS = 'Load client', 'Docker host', 'This computer', 'Errors'
 
@@ -47,8 +52,15 @@ HOST_MEMORY = ptExpect(docker_host.memory_percent < 95, because="a computer with
 COMPUTER = ptExpect(this_computer.cpu_percent < 90,
                     because="other programs take the CPUs from the virtual machine of Docker, and it can't see that")
 
-# About the test itself: PerfTracker does not use the results of a step with a disproved one
-GUARDS = [CLIENT_CPU, CLIENT_THROTTLED, CLIENT_MEMORY, HOST_CPU, HOST_MEMORY, COMPUTER]
+_BECAUSE = "a limit that is reached while the computer around it has much left holds the product back"
+UNUSED_CPU = ptExpect(unused.cpu_percent <= UNUSED, because=_BECAUSE, unsure=True)
+UNUSED_MEMORY = ptExpect(unused.memory_percent <= UNUSED, because=_BECAUSE, unsure=True)
+UNUSED_DISK = ptExpect(unused.disk_percent <= UNUSED, because=_BECAUSE, unsure=True)
+LIMITS = [UNUSED_CPU, UNUSED_MEMORY, UNUSED_DISK]
+FREE = UNUSED_CPU.panel
+
+# About the test itself: PerfTracker does not use the results of a step with a disproved one, except for LIMITS
+GUARDS = [CLIENT_CPU, CLIENT_THROTTLED, CLIENT_MEMORY, HOST_CPU, HOST_MEMORY, COMPUTER] + LIMITS
 
 SERVER_LOG = ptExpect(errors.server_log_lines == 0,
                       because="a server that answers can still fail inside, and only its log says so")
@@ -105,7 +117,8 @@ class _Docker(ptDockerLoad):
 
     def __init__(self):
         super().__init__([])
-        self._limits = {}  # {id of a container: CPU cores or None}
+        self._configs = {}  # {id of a container: its HostConfig}
+        self._size = None
 
     def running(self):
         """{name: id} of all running containers"""
@@ -116,12 +129,21 @@ class _Docker(ptDockerLoad):
         return {key: value for key, value in self.running().items()
                 if key.startswith(name) and re.match(r's?([_-]\d+)?$', key[len(name):])}
 
+    def config(self, container):
+        """The limits of a container"""
+        if container not in self._configs:
+            self._configs[container] = self.get('/containers/%s/json' % container).get('HostConfig') or {}
+        return self._configs[container]
+
     def cores(self, container):
-        if container not in self._limits:
-            limits = self.get('/containers/%s/json' % container).get('HostConfig') or {}
-            quota, period = limits.get('CpuQuota') or 0, limits.get('CpuPeriod') or 100000
-            self._limits[container] = (limits.get('NanoCpus') or 0) / 1e9 or max(quota, 0) / period or None
-        return self._limits[container]
+        return cpuLimit(self.config(container))
+
+    def size(self):
+        """(CPUs, bytes of memory) of the Docker host"""
+        if self._size is None:
+            info = self.get('/info')
+            self._size = info['NCPU'], info['MemTotal']
+        return self._size
 
 
 def runningContainers(names):
@@ -164,16 +186,6 @@ def _computer():
     return total - times.idle - getattr(times, 'iowait', 0), total
 
 
-def _memory(stats):
-    """The used part of the limit, in %, or None"""
-    memory = stats.get('memory_stats') or {}
-    if not memory.get('limit'):
-        return None
-    # The kernel can take the cache of files back at any moment
-    cache = (memory.get('stats') or {}).get('inactive_file') or 0
-    return 100 * max(memory.get('usage', 0) - cache, 0) / memory['limit']
-
-
 class _MemoryWatch(threading.Thread):
     """The highest memory of the load client while a step runs"""
 
@@ -190,7 +202,7 @@ class _MemoryWatch(threading.Thread):
         while not self._stopped.wait(self.INTERVAL_SEC):
             try:
                 for container in self._docker.clients(self._name).values():
-                    self.highest = max(self.highest, _memory(self._docker.stats(container)) or 0)
+                    self.highest = max(self.highest, usedMemory(self._docker.stats(container)) or 0)
             except (OSError, ValueError, KeyError):
                 pass  # a container can end between two requests, and ptGuardMeter tells about Docker
 
@@ -207,8 +219,9 @@ class ptGuardMeter:
         meter = ptGuardMeter("perf_client")
         meter.start()
         ...                   # the step
-        usage = meter.stop()  # {(panel, series): (value, unit)}, for perftrackerlib.expect.judge()
+        usage = meter.stop()  # {(panel, series): (value, unit[, text])}, for perftrackerlib.expect.judge()
 
+    tested - the names of the tested containers, for LIMITS
     client - the name of the container of the load client. The containers with the same name and a number at its end
              belong to it: perf_client_2, perf_clients_01. The one with the highest load counts. None if the client
              runs on this computer
@@ -216,7 +229,7 @@ class ptGuardMeter:
     """
 
     def __init__(self, client=None, docker=None, kernel=_kernel, computer=_computer, clock=time.monotonic,
-                 watch=_MemoryWatch):
+                 watch=_MemoryWatch, tested=(), limits=ptLimitMeter):
         self._name = client
         self._docker = docker or _Docker()
         self._kernel = kernel
@@ -224,8 +237,16 @@ class ptGuardMeter:
         self._clock = clock
         self._before = None
         self._newWatch = watch
+        self._tested = list(tested)
+        self._limits = limits(self._docker, self._tested)
         self._watch = None
         self._is_told = False
+
+    def limited(self):
+        """The series of LIMITS that make sense here: something has this limit"""
+        # Without a container nobody can measure the virtual machine of Docker
+        has_machine = sys.platform != 'linux' and bool(self._name or self._tested)
+        return self._limits.limited(has_machine and self._computer() is not None)
 
     def _failed(self, error):
         if not self._is_told:
@@ -233,7 +254,8 @@ class ptGuardMeter:
         self._is_told = True
 
     def _snapshot(self):
-        found = {'at': self._clock(), 'clients': {}, 'cpu': None, 'memory': None, 'computer': None}
+        found = {'at': self._clock(), 'clients': {}, 'cpu': None, 'memory': None, 'computer': None,
+                 'tested': self._limits.snapshot()}
         try:
             if sys.platform != 'linux':  # there Docker has no virtual machine, and it would be the same number again
                 found['computer'] = self._computer()
@@ -241,19 +263,20 @@ class ptGuardMeter:
                 ids = self._docker.clients(self._name)
                 for name, container in ids.items():
                     found['clients'][name] = (container, self._docker.stats(container), self._docker.cores(container))
-                if ids:
-                    found['cpu'], found['memory'] = self._readKernel(ids)
-            elif sys.platform == 'linux':
-                found['cpu'], found['memory'] = self._kernel()
+            else:
+                ids = {}
+            names = list(ids) + list(found['tested'])  # each container sees the kernel of the Docker host
+            if names or sys.platform == 'linux' and not self._name:
+                found['cpu'], found['memory'] = self._readKernel(names)
         except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError) as e:
             self._failed(e)
         return found
 
-    def _readKernel(self, ids):
+    def _readKernel(self, names):
         if sys.platform == 'linux':
             return self._kernel()
         error = None
-        for name in ids:
+        for name in names:
             try:
                 return self._kernel(name)
             except subprocess.SubprocessError as e:  # an image can have no `cat`
@@ -289,7 +312,12 @@ class ptGuardMeter:
                 found[(name, 'CPU used')] = 100 * max(busy, 0) / total
         if after['memory'] is not None:
             found[(HOST, 'memory used')] = after['memory']
-        return {key: (value, '%') for key, value in found.items()}
+        host = {CPU: found.get((HOST, HOST_CPU.series)), MEMORY: found.get((HOST, HOST_MEMORY.series))}
+        host = {name: value for name, value in host.items() if value is not None}
+        free = self._limits.values(before['tested'], after['tested'], seconds, host,
+                                   found.get((THIS, COMPUTER.series)))
+        return {**{key: (value, '%') for key, value in found.items()},
+                **{(FREE, name): (value, '%', text) for name, (value, text) in free.items()}}
 
     @staticmethod
     def _client(before, after, cores, seconds):
@@ -304,7 +332,7 @@ class ptGuardMeter:
         # Docker divides the time into periods of 0.1 s. A container is stopped until the end of a period without quota
         stopped, earlier = (cpu(stats, 'throttling_data', 'throttled_periods') for stats in (after, before))
         found[CLIENT_THROTTLED.series] = min(100 * max(stopped - earlier, 0) * 0.1 / seconds, 100)
-        memory = _memory(after)
+        memory = usedMemory(after)
         if memory is not None:
             found[CLIENT_MEMORY.series] = memory
         return found

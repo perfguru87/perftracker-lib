@@ -635,6 +635,7 @@ tested system, and PerfTracker shows them as not valid.
 |-----------------------|-------------------------|
 | Load client | The container `client` uses less than 80% of its CPU limit and 90% of its memory, and its limit stops it for less than 5% of the time. `perf_clients_01` and so on belong to it |
 | Test env | Less than 90% of the CPUs of the Docker host and of this computer, and less than 95% of the memory of the Docker host, are in use |
+| Test env, only unsure | No container of the tested system is above 80% of its CPU, memory or disk limit while more than 40% of the same resource is free in the Docker host. See below |
 | Noise | The containers of the profile are quiet before the step, see `quiet` of `run()` |
 | Errors | No line with ERROR or worse in the logs of the server (`logs` of `run()`) and of the load client (`addLog()`), and no container that stopped or had no memory (`problems`). PerfTracker 1.0.0-alpha.21 and older show these in "Own checks" |
 
@@ -650,12 +651,36 @@ suite.run(tests, guards=GUARDS + [ptExpect(load_client.cpu_percent < 50, because
 suite.run(tests, guards=[], errors=[], quiet=[])                   # nothing
 ```
 
+**A limit that is too low.** The server has 1 CPU and uses all of it, and 80% of the 16 CPUs around it are free: the result is
+about the limit, and the product can probably do more. Then the verdict of the test env is unsure, and it tells what to raise:
+
+    perf_server uses 99% of its limit of 1 CPU, with 80% of the 16 CPUs of the Docker host free
+
+- The result stays valid, and all other checks use it. It needs PerfTracker 1.0.0-alpha.24: an older server shows such a
+  result as not valid
+- The disk has the limits `disk_iops` and `disk_mbps`. Its free part is the share of the time when it had no requests
+- On macOS and Windows, the virtual machine of Docker is compared with the computer in the same way
+- A container without a limit is not checked, and the load client has its own guards
+- If the limit is what you want to test, turn it off, or choose another part that may be free:
+
+```python
+from perftrackerlib.guards import GUARDS, LIMITS, UNUSED_MEMORY
+from perftrackerlib.metrics.names import unused
+
+suite.run(tests, guards=[g for g in GUARDS if g not in LIMITS])         # none of them
+suite.run(tests, guards=[g for g in GUARDS if g is not UNUSED_MEMORY])  # without the one about the memory
+suite.run(tests, guards=[g for g in GUARDS if g not in LIMITS] + [
+    ptExpect(unused.cpu_percent <= 60, because="...", unsure=True)])
+```
+
+An own guard with `unsure=True` works the same: if it is disproved, the result is valid and the verdict is unsure.
+
 `--no-guards` does the same as `guards=[], errors=[]` for one run. The values of the default guards are averages of
 the whole step, and the memory of the client is its highest one. The pressure of the Docker host (PSI) is a bad guard: it is high when a container waits because of its own CPU limit, also if
 most CPUs of the computer are free.
 
 - **The metrics** are `container("server")`, `container("database")`, `container("client")`, `db` (PostgreSQL), `host` and
-  `docker_host`. The guards have `load_client`, `docker_host`, `this_computer` and `errors`, which need no `--metrics-url`.
+  `docker_host`. The guards have `load_client`, `docker_host`, `this_computer`, `unused` and `errors`, which need no `--metrics-url`.
   An editor completes their names. `python3 -m perftrackerlib.metrics` prints them all with their units, and
   `python3 -m perftrackerlib.metrics cache` the ones about the cache.
 - **The names of Grafana work too:** `ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="...")` has the

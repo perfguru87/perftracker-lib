@@ -19,6 +19,9 @@ tested system, and PerfTracker shows them as not valid:
         ptExpect(container("client").cpu_percent < 20, because="the client must not limit the load"),
     ])
 
+A guard with unsure=True only makes the verdict unsure: the results stay valid, for example if a limit of the tested
+system is lower than it has to be. See LIMITS in perftrackerlib.guards.
+
 `python3 -m perftrackerlib.metrics` prints all metrics. They are the series of perftrackerlib.metrics.usage, the same
 that the dashboard of a run shows in Grafana. The value is the 95th percentile of the series during the load of the
 step. A share is in percents: 70 means 70%.
@@ -79,6 +82,7 @@ class ptExpect:
     because     - the reason. It is the model of the author: when the expectation is disproved, it says what is wrong
     per_request - divide the value by the rate of the step, so the bound is for one request. The rate is the highest
                   `loops` of the results of the step, divided by its time
+    unsure      - only for a guard: if it is disproved, the results are still valid, and the verdict is unsure
     """
 
     panel: Union[ptBound, str]
@@ -87,6 +91,7 @@ class ptExpect:
     bound: Optional[float] = None
     because: str = ""
     per_request: bool = False
+    unsure: bool = False
     # Where the suite has written it. PerfTracker shows this code
     code: Any = field(default=None, repr=False, compare=False)
 
@@ -115,10 +120,10 @@ class ptExpect:
         Returns the expectation with its verdict, as a server needs it.
 
         usage - {(panel, series): (value, unit)} of the step, see perftrackerlib.metrics.usage.values(). None if the
-                load is not measured yet
+                load is not measured yet. A third item is a text that explains the value
         rate  - requests per second of the step, for per_request
         """
-        value, unit = (usage or {}).get((self.panel.strip(), self.series.strip()), (None, ''))
+        value, unit, *texts = (usage or {}).get((self.panel.strip(), self.series.strip()), (None, ''))
         if value is not None and self.per_request:
             value = value / rate if rate else None
             if 'per second' in unit:
@@ -131,9 +136,10 @@ class ptExpect:
             verdict = NOT_MEASURED
         else:
             verdict = PROVED if OPS[self.op](value, self.bound) else DISPROVED
-        return {'what': self.what[:MAX_WHAT_LEN], 'op': self.op, 'bound': self.bound, 'unit': unit[:MAX_UNIT_LEN],
-                'because': self.because.strip()[:MAX_BECAUSE_LEN], 'guard': bool(guard), 'value': value,
-                'verdict': verdict}
+        because = '. '.join(text for text in [self.because.strip()] + texts if text)
+        found = {'what': self.what[:MAX_WHAT_LEN], 'op': self.op, 'bound': self.bound, 'unit': unit[:MAX_UNIT_LEN],
+                 'because': because[:MAX_BECAUSE_LEN], 'guard': bool(guard), 'value': value, 'verdict': verdict}
+        return {**found, 'unsure': True} if guard and self.unsure else found
 
 
 def unitOf(grafana_unit):
@@ -162,6 +168,7 @@ def checkExpectations(expectations):
         _check(e.get('value') is None or _number(e['value']), "the value of an expectation must be a number: %r" % (e,))
         _check(e.get('verdict', NOT_MEASURED) in VERDICTS,
                "the verdict of an expectation must be one of %s: %r" % (', '.join(VERDICTS), e))
+        _check(not e.get('unsure') or e.get('guard'), "only a guard can be unsure: %r" % (e,))
         _check((e.get('value') is None) == (e.get('verdict', NOT_MEASURED) == NOT_MEASURED),
                "only an expectation that is not measured has no value: %r" % (e,))
         for name, limit in (('unit', MAX_UNIT_LEN), ('because', MAX_BECAUSE_LEN)):
@@ -169,11 +176,13 @@ def checkExpectations(expectations):
                    "the %s of an expectation must be a text up to %d characters: %r" % (name, limit, e))
     return [{'what': e['what'].strip(), 'op': e['op'], 'bound': e['bound'], 'unit': e.get('unit', ''),
              'because': e.get('because', ''), 'guard': bool(e.get('guard')), 'value': e.get('value'),
-             'verdict': e.get('verdict', NOT_MEASURED)} for e in expectations]
+             'verdict': e.get('verdict', NOT_MEASURED), **({'unsure': True} if e.get('unsure') else {})}
+            for e in expectations]
 
 
 def summary(expectations):
     """What is wrong, in words, for the log: ['CPU: client: throttled is 12 %, expected = 0']"""
-    return ['%s%s is %.4g%s, expected %s %g' % (
-        'guard: ' if e['guard'] else '', e['what'], e['value'], (' ' + e['unit']).rstrip(), e['op'], e['bound'])
+    return ['%s%s is %.4g%s, expected %s %g%s' % (
+        'guard: ' if e['guard'] else '', e['what'], e['value'], (' ' + e['unit']).rstrip(), e['op'], e['bound'],
+        ', because ' + e['because'] if e.get('unsure') and e['because'] else '')
         for e in expectations or () if e['verdict'] == DISPROVED]

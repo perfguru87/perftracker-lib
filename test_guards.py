@@ -10,7 +10,9 @@ from unittest import mock
 
 from perftrackerlib import guards
 from perftrackerlib.expect import judge
-from perftrackerlib.guards import CLIENT, GUARDS, HOST, THIS, countLogErrors, ptGuardMeter
+from perftrackerlib.guards import CLIENT, FREE, GUARDS, HOST, THIS, UNUSED_DISK, countLogErrors, ptGuardMeter
+
+from perftrackerlib.starved import ptLimitMeter
 
 
 def stats(cpu, stopped=0, memory=0):
@@ -40,6 +42,9 @@ class Docker:
     def cores(self, container):
         return self._of(container)[2]
 
+    def size(self):
+        return 16, 32 * 2 ** 30
+
 
 class GuardsTest(unittest.TestCase):
     def setUp(self):
@@ -48,20 +53,42 @@ class GuardsTest(unittest.TestCase):
 
     def measure(self, *moments, client='perf_client', kernel=((100, 1000), 40), kernel2=((400, 2000), 50)):
         meter = ptGuardMeter(client, Docker(*moments), mock.Mock(side_effect=[kernel, kernel2]),
-                             mock.Mock(side_effect=[(10, 100), (60, 200)]), mock.Mock(side_effect=[0, 10]), self.watch)
+                             mock.Mock(side_effect=[(10, 100), (60, 200)]), mock.Mock(side_effect=[0, 10]), self.watch,
+                             limits=lambda docker, tested: ptLimitMeter(docker, tested, memory=lambda: 50))
         with mock.patch.object(guards.sys, 'platform', 'darwin'):
             meter.start()
-            return {key: value for key, (value, unit) in meter.stop().items()}
+            return {key: value[0] for key, value in meter.stop().items()}
 
     def test_measure(self):
         found = self.measure({'perf_client': ('a', stats(5, 10, 20), 4)}, {'perf_client': ('a', stats(35, 30, 60), 4)})
         self.assertEqual(found, {
             (CLIENT, 'CPU used, % of its limit'): 75, (CLIENT, 'time stopped by its CPU limit'): 20,
             (CLIENT, 'memory used, % of its limit'): 60, (HOST, 'CPU used'): 30, (HOST, 'memory used'): 50,
-            (THIS, 'CPU used'): 50})
+            (THIS, 'CPU used'): 50, (FREE, 'CPU'): 0, (FREE, 'memory'): 0})
         verdicts = {e['what']: e['verdict'] for e in judge([], GUARDS, {key: (v, '%') for key, v in found.items()})}
-        self.assertEqual([what for what, verdict in verdicts.items() if verdict != 'proved'],
-                         ['Load client: time stopped by its CPU limit'])
+        self.assertEqual({what: verdict for what, verdict in verdicts.items() if verdict != 'proved'}, {
+            'Load client: time stopped by its CPU limit': 'disproved', UNUSED_DISK.what: 'not_measured'})
+
+    def test_limits(self):
+        """The tested containers are compared with the computer around them, also without a load client"""
+        limits = mock.Mock()
+        limits.return_value.snapshot.side_effect = [{'server': 'before'}, {'server': 'after'}]
+        limits.return_value.values.return_value = {'CPU': (80, 'server is at its limit')}
+        kernel = mock.Mock(side_effect=[((100, 1000), 40), ((400, 2000), 50)])
+        meter = ptGuardMeter(None, Docker(), kernel, mock.Mock(side_effect=[(10, 100), (10, 100), (60, 200)]),
+                             mock.Mock(side_effect=[0, 10]), tested=['server'], limits=limits)
+        with mock.patch.object(guards.sys, 'platform', 'darwin'):
+            meter.limited()
+            limits.return_value.limited.assert_called_once_with(True)
+            meter.start()
+            found = meter.stop()
+        kernel.assert_called_with('server')
+        limits.return_value.values.assert_called_once_with(
+            {'server': 'before'}, {'server': 'after'}, 10, {'CPU': 30, 'memory': 50}, 50)
+        self.assertEqual(found[(FREE, 'CPU')], (80, '%', 'server is at its limit'))
+        # Without a container there is nothing to compare
+        with mock.patch.object(guards.sys, 'platform', 'darwin'):
+            self.assertEqual(ptGuardMeter(None, Docker()).limited(), set())
 
     def test_the_highest_memory(self):
         """The load tool has ended before the second moment, and its memory is free again"""

@@ -590,6 +590,36 @@
     "description": "The used CPU, as a share of all CPUs of the computer around the virtual machine of Docker. It is not measured on Linux, see docker_host there"
   },
   {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.unused_cpu_percent.v1",
+    "group": "unused",
+    "code": "cpu_percent",
+    "panel": "Free while a limit is reached",
+    "series": "CPU",
+    "unit": "%",
+    "per_request": false,
+    "description": "The free part of the CPUs around a container that uses more than 80% of its CPU limit, or 0 if there is none. The Docker host is inside of this computer in the same way, except on Linux"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.unused_memory_percent.v1",
+    "group": "unused",
+    "code": "memory_percent",
+    "panel": "Free while a limit is reached",
+    "series": "memory",
+    "unit": "%",
+    "per_request": false,
+    "description": "The free part of the memory around a container that uses more than 80% of its memory limit, or 0 if there is none. The Docker host is inside of this computer in the same way, except on Linux"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.unused_disk_percent.v1",
+    "group": "unused",
+    "code": "disk_percent",
+    "panel": "Free while a limit is reached",
+    "series": "disk",
+    "unit": "%",
+    "per_request": false,
+    "description": "The share of the time when the disk had no requests while a container used more than 80% of a limit of the disk, requests or bytes per second, or 0 if there is none"
+  },
+  {
     "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_server_log_lines.v1",
     "group": "errors",
     "code": "server_log_lines",

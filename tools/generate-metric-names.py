@@ -42,6 +42,7 @@ ABOUT = {
     'db': "PostgreSQL",
     'load_client': "The containers that make the load, see perftrackerlib.guards. They need no --metrics-url",
     'this_computer': "The computer that runs the suite, around the virtual machine of Docker",
+    'unused': "What is free around a container at its limit, see perftrackerlib.starved. They need no --metrics-url",
     'errors': "What went wrong during a step, see perftrackerlib.guards",
 }
 
