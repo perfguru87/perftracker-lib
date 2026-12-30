@@ -64,7 +64,10 @@ from perftrackerlib.heartbeat import pausedSec
 from perftrackerlib import expect as pt_expect
 from perftrackerlib.code import here
 from perftrackerlib.client import checkStyle, expectedGrowth, expectedSpeedup, ptHost, ptStyle, ptSuite, ptTest, ptVM
+from perftrackerlib.metrics.metric import mistakes
+from perftrackerlib.metrics.names import byName
 from perftrackerlib.metrics.run import ptRunMetrics
+from perftrackerlib.metrics.usage import CONTAINERS as PARTS
 from perftrackerlib.rules import ptConnections, ptScaling, expectedRules
 from perftrackerlib.settle import ptDockerLoad, ptQuietWatch, ptSettle
 
@@ -171,8 +174,8 @@ class ptStep:
     style: Optional[ptStyle] = None
     # How many points can be out of the zone, in %, for all its results that have no choice of their own. See ptTest
     tolerance: Optional[float] = None
-    # What the load of the tested system should be during the step, and why: [ptExpect("Disk requests: database",
-    # "reads", "<", 500, because="it is read from the cache")]. All results of the step get the verdicts
+    # What the load of the tested system should be during the step, and why: [ptExpect(db.rows_scanned.per_request < 10,
+    # because="it is found by its key")]. All results of the step get the verdicts
     expect: Optional[list] = None
     # How much slower than at the start of the run a request may be at some sizes of the data, in %: {500000: 60,
     # 1000000: 130}. It is for the rates and for the latencies: a rate that is two times lower is 100% slower
@@ -611,6 +614,7 @@ class ptGrowthSuite:
         if sum(test.grows(self.options) for test in tests) <= 0:
             raise ValueError("the tests of a round do not add data in total, the suite would never end")
         rounds, categories, size = [], {}, start
+        known, wrong = byName(PARTS), {}
         while size < self.options.target:
             steps = []
             for test in tests:
@@ -620,6 +624,8 @@ class ptGrowthSuite:
                     checkStyle(step.style)
                     expectedSpeedup(step.speedup)
                     step.rulesOf()
+                    for text in mistakes(list(step.expect or ()) + (self._guards or []), known):
+                        wrong.setdefault(text, step.name)
                     steps.append((test, size, step))
                     for chart in step.charts:
                         if tuple(chart) not in categories:
@@ -629,6 +635,9 @@ class ptGrowthSuite:
             if not steps:
                 raise ValueError("the tests have no steps")
             rounds.append(steps)
+        if wrong:
+            raise ValueError("the suite expects what can't be checked:\n%s" % '\n'.join(
+                "  step '%s': %s" % (name, text) for text, name in wrong.items()))
         for (group, tag), names in categories.items():
             self.suite.planTests(tag, names, group=group)
         # The server shows the charts in the order of their first tests. A step can give results of several groups, so

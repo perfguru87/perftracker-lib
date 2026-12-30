@@ -5,21 +5,26 @@ What a suite expects from the load of the tested system during a test, and why. 
 
 A test gives a number. An expectation says what the system should do to give it:
 
+    from perftrackerlib.metrics.names import container, db
+
     ptStep("Get an order, 8 workers", ..., expect=[
-        ptExpect("Disk requests: database", "reads", "<", 500, because="the order is read from the cache"),
-        ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="it is found by its key"),
+        ptExpect(container("database").disk_reads < 500, because="the order is read from the cache"),
+        ptExpect(db.rows_scanned.per_request < 10, because="it is found by its key"),
     ])
 
 A guard is an expectation about the test itself. If it is disproved, then the results of the step say nothing about the
 tested system, and PerfTracker shows them as not valid:
 
     suite.run(tests, guards=[
-        ptExpect("CPU: client", "throttled", "=", 0, because="the client must not limit the load"),
+        ptExpect(container("client").cpu_percent < 20, because="the client must not limit the load"),
     ])
 
-The first two arguments are the title of a panel and the name of a series of perftrackerlib.metrics.usage, the same that
-the dashboard of a run shows in Grafana. The measured value is the 95th percentile of the series during the load of the
+`python3 -m perftrackerlib.metrics` prints all metrics. They are the series of perftrackerlib.metrics.usage, the same
+that the dashboard of a run shows in Grafana. The value is the 95th percentile of the series during the load of the
 step. A share is in percents: 70 means 70%.
+
+The title of a panel and the name of its series work too: ptExpect("Rows read", "scanned", "<", 10, per_request=True).
+ptGrowthSuite checks both forms before the first step, so a misprint stops the suite at once.
 
 The verdicts: 'proved', 'disproved', and 'not_measured' if the run has no such series, for example without
 --metrics-url.
@@ -32,9 +37,10 @@ __license__ = "MIT"
 import math
 import operator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional, Union
 
 from perftrackerlib.code import here
+from perftrackerlib.metrics.metric import ptBound
 
 PROVED, DISPROVED, NOT_MEASURED = 'proved', 'disproved', 'not_measured'
 VERDICTS = (PROVED, DISPROVED, NOT_MEASURED)
@@ -64,6 +70,8 @@ def _number(value):
 @dataclass
 class ptExpect:
     """
+    ptExpect(db.rows_scanned.per_request < 10, because="it is found by its key"), or with the names as texts:
+
     panel       - title of a panel of the load: 'CPU: server', 'Disk requests: database', 'Rows read', 'Cache'
     series      - name of its series: 'user', 'reads', 'scanned', 'cache hits'
     op          - '<', '<=', '>', '>=' or '='
@@ -73,10 +81,10 @@ class ptExpect:
                   `loops` of the results of the step, divided by its time
     """
 
-    panel: str
-    series: str
-    op: str
-    bound: float
+    panel: Union[ptBound, str]
+    series: str = ""
+    op: str = ""
+    bound: Optional[float] = None
     because: str = ""
     per_request: bool = False
     # Where the suite has written it. PerfTracker shows this code
@@ -84,6 +92,13 @@ class ptExpect:
 
     def __post_init__(self):
         self.code = self.code or here()
+        if isinstance(self.panel, ptBound):
+            _check(not self.series and not self.op and self.bound is None and not self.per_request,
+                   "a metric with a bound needs only the reason: ptExpect(db.commits > 100, because=\"...\")")
+            _check(isinstance(self.because, str) and self.because.strip(),
+                   "write why you expect it: ptExpect(..., because=\"...\")")
+            metric, self.op, self.bound = self.panel.metric, self.panel.op, self.panel.number
+            self.panel, self.series, self.per_request = metric.panel, metric.series, metric.is_per_request
         for name in ('panel', 'series'):
             value = getattr(self, name)
             _check(isinstance(value, str) and value.strip(), "the %s of an expectation is empty: %r" % (name, value))

@@ -19,6 +19,7 @@ from perftrackerlib.client import ptHost, ptJsonEncoder, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
 from perftrackerlib.expect import ptExpect
 from perftrackerlib.limits import ptResultLimits
+from perftrackerlib.metrics.names import container, db
 from perftrackerlib.rules import ptScaling
 from perftrackerlib.settle import ptSettle
 from perftrackerlib.growth import gitVersion, ptGrowthSuite, ptLog, ptResult, ptSizes, ptStep, ptStyle, splitBatch
@@ -169,6 +170,23 @@ class GrowthTest(unittest.TestCase):
             self.suite().run([Write(self.log), Search()])
         self.assertEqual(self.log, [])
 
+    def test_wrong_metrics_stop_the_plan(self):
+        class Search(Read):
+            def steps(self, options, size):
+                yield ptStep('read', self.measure, [('Read', 'read')], expect=[ptExpect('Cahce', 'cache hits', '>', 9)])
+                yield ptStep('read 2', self.measure, [('Read', 'read')], expect=[
+                    ptExpect(db.commits < 5, because='why')])
+
+        # All mistakes at once, and each one once although the test runs in every round. A guard is checked too
+        with self.assertRaises(ValueError) as error:
+            self.suite(target=20).run([Write(self.log), Search()], guards=[
+                ptExpect(container('clinet').cpu_user < 1, because='why'), ptExpect(db.commits > 5, because='why')])
+        text = str(error.exception)
+        self.assertEqual(text.count("did you mean 'Cache'?"), 1)
+        self.assertEqual(text.count("did you mean 'CPU: client'?"), 1)
+        self.assertEqual(text.count("can't be both"), 1)
+        self.assertEqual(self.log, [])
+
     def test_expectations(self):
         class Search:
             def grows(self, options):
@@ -189,11 +207,11 @@ class GrowthTest(unittest.TestCase):
             if len(calls) > 4:
                 return []
             return [(name, begin, {('Rows read', 'scanned'): (2000.0, 'per second'),
-                                   ('CPU: client', 'throttled'): (0.0, '%')}) for name, _, begin, _ in calls]
+                                   ('CPU: client', 'user'): (0.0, 'cores')}) for name, _, begin, _ in calls]
 
         self.metrics.sendUsage.side_effect = usage
         suite = self.suite(target=20)
-        guards = [ptExpect('CPU: client', 'throttled', '=', 0, because='the client must not limit the load')]
+        guards = [ptExpect('CPU: client', 'user', '=', 0, because='the client must not limit the load')]
         with self.assertLogs(level='WARNING') as logs:
             self.assertEqual(suite.run([Write(self.log), Search()], guards=guards), 0)
         tests = [test for test in suite.suite.tests if test.group == 'Search']
@@ -203,11 +221,11 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(rate.expectations, [
             {'what': 'Rows read: scanned, per request', 'op': '<', 'bound': 10, 'unit': 'per request',
              'because': 'it uses the index', 'guard': False, 'value': 40.0, 'verdict': 'disproved'},
-            {'what': 'CPU: client: throttled', 'op': '=', 'bound': 0, 'unit': '%',
+            {'what': 'CPU: client: user', 'op': '=', 'bound': 0, 'unit': 'cores',
              'because': 'the client must not limit the load', 'guard': True, 'value': 0.0, 'verdict': 'proved'}])
         # A step without expectations has only the guards of the run
         self.assertEqual([(e['what'], e['verdict']) for e in count.expectations],
-                         [('CPU: client: throttled', 'proved')])
+                         [('CPU: client: user', 'proved')])
         self.assertEqual({e['verdict'] for test in tests[3:] for e in test.expectations}, {'not_measured'})
         self.assertEqual(suite.disproved, 1)
         self.assertIn("step 'search': Rows read: scanned, per request is 40 per request, expected < 10",

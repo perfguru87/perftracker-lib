@@ -594,10 +594,13 @@ disproves it:
 
 ```python
 from perftrackerlib.expect import ptExpect
+from perftrackerlib.metrics.names import container, db
+from perftrackerlib.units import KiB
 
 yield ptStep("Get an order, 8 workers", ..., expected="flat", expect=[
-    ptExpect("Disk requests: database", "reads", "<", 500, because="the order is read from the cache"),
-    ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="it is found by its key"),
+    ptExpect(container("database").disk_reads < 500, because="the order is read from the cache"),
+    ptExpect(db.cache_read.per_request <= 8 * KiB, because="it is one block at most"),
+    ptExpect(db.rows_scanned.per_request < 10, because="it is found by its key"),
 ])
 ```
 
@@ -606,14 +609,19 @@ tested system, and PerfTracker shows them as not valid:
 
 ```python
 suite.run(tests, guards=[
-    ptExpect("CPU: client", "% of all CPUs", "<", 20, because="the client has 4 of 16 CPUs, and must not be the limit"),
+    ptExpect(container("client").cpu_percent < 20, because="the client has 4 of 16 CPUs, and must not be the limit"),
 ])
 ```
 
-- **The first two arguments** are the title of a panel and the name of a series of the dashboard of a run in Grafana,
-  see `perftrackerlib/metrics/usage.py`. With your own containers, the panels have their names: `CPU: web server`.
+- **The metrics** are `container("server")`, `container("database")`, `container("client")`, `db` (PostgreSQL), `host` and
+  `docker_host`. An editor completes their names. `python3 -m perftrackerlib.metrics` prints them all with their units,
+  and `python3 -m perftrackerlib.metrics cache` the ones about the cache.
+- **The names of Grafana work too:** `ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="...")` has the
+  title of a panel and the name of its series in the dashboard of a run.
+- **A mistake stops the suite before its first step:** a name that nobody measures, a share over 100%, or two bounds that
+  can't be both true. `ptGrowthSuite.run()` checks it, and tells the line of the suite and the name that you could mean.
 - **The value** is the 95th percentile of the series during the load of the step. A share is in percents: 70 is 70%.
-- **`per_request=True`** divides the value by the rate of the step, so the bound is for one request. The rate is the
+- **`.per_request`**, or `per_request=True`, divides the value by the rate of the step, so the bound is for one request. The rate is the
   highest `loops` of the results of the step, divided by its time. Without `loops` it is not measured.
 - **The reason** is the model of the author. When the expectation is disproved, it says what to look at.
 - **The verdicts** are `proved`, `disproved`, and `not_measured` if the run has no such series, for example without
@@ -762,6 +770,19 @@ python ./test.py
 
 The tests need a perftracker server on http://127.0.0.1:9000 with a project named `Test`. GitHub Actions runs
 them for every pull request on all the supported Python versions.
+
+### The catalog of the metrics
+
+`perftrackerlib/metrics/schemas/metrics.json` has everything that a suite can expect something from. Its entries are
+instances of a type of the [Global Type System](https://github.com/GlobalTypeSystem/gts-spec), `metric.json` next to it.
+After a new series in `perftrackerlib/metrics/usage.py`, add it to the catalog and write the Python names again:
+
+```
+python tools/generate-metric-names.py
+```
+
+The tests compare all three. One of them needs [gts-python](https://github.com/GlobalTypeSystem/gts-python) and is skipped
+without it. GitHub Actions has it.
 
 ## Releasing a new version
 
