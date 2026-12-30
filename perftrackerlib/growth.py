@@ -322,7 +322,7 @@ class ptGrowthSuite:
         container_names - how the containers of the profile are called, see ptProfile.addNodes()
         limits      - ptResultLimits, the worst results that are still fine, for each computer and profile. Adds the
                       option --environment. A place without limits is fine, its charts are only checked for their shape
-        kwargs      - for ptSuite: pt_server_url, project_name, etc
+        kwargs      - for ptSuite: pt_server_url, project_name, description, deployments, etc
         """
         self.unit = unit
         self.options = None
@@ -385,6 +385,7 @@ class ptGrowthSuite:
         if profiles:
             add('--profile', default=profiles.default, choices=list(profiles),
                 help="limits of the CPU, memory and disk of the containers, default %default. They are listed below")
+            self.suite.setKnownProfiles(profiles)
             self.parser.format_epilog = lambda formatter: profiles.help()  # optparse would join the lines of epilog
         if limits:
             add('--environment', default=limits.thisEnvironment(),
@@ -397,6 +398,7 @@ class ptGrowthSuite:
     def parse(self, args=None):
         """Reads the command line, and sets up the logging. Returns the options"""
         options, rest = self.parser.parse_args(args)
+        self.suite._info.readOptions()  # with the usual defaults, not the ones of --quick
         if options.quick:
             # The options of the command line are stronger than the ones of --quick
             self.parser.set_defaults(**self._quick)

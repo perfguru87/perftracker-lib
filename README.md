@@ -794,7 +794,7 @@ for config in stack.configs(suite_with_profiles.nodes):        # ptDockerStack: 
   Each role is in a deployment once, and `uses` tells which roles a component sends its requests to
 - `ptGrowthSuite.describe()` with profiles makes the deployment itself: each container of the profile is a component with one
   instance, and its name and version come from the `software` of its node. Give it `deployment=` for another one
-- On the page 'Suites', the runs of another deployment are another suite, so their trends are not mixed
+- On the page of a suite, the runs of another deployment have their own history, so their trends are not mixed
 - The readers: `fromPostgres` (pg_settings), `fromMySQL` (the global variables), `fromRedis` (CONFIG GET), `fromFile` (JSON,
   YAML with PyYAML installed, TOML from Python 3.11, INI and lines like `name = value`), `fromDict`, `fromEnv`, `fromDockerContainer` (image, command, variables,
   limits, mounts) and `fromKernel` (swappiness, huge pages, the limits of connections and files). Read the running software,
@@ -805,6 +805,31 @@ for config in stack.configs(suite_with_profiles.nodes):        # ptDockerStack: 
   whole file, so do not use it for a file with secrets
 - A job has at most 64 configurations, each with at most 5000 settings. Call `addConfig()` when the product runs, before
   the job is sent for the last time
+
+### Tell what the suite is and what it can run with
+
+Every job tells the version of perftracker-lib, and there is no option to hide it: another version can measure in another
+way. PerfTracker shows it on the page of the job and in every comparison. The job also describes its suite, for the page of the
+suite (from 1.0.0-alpha.23, an older server ignores it). Most of it needs no code:
+
+| What | Where it comes from |
+|---|---|
+| Description | The first paragraph of the docstring of the main file |
+| Link to the source code | The page of the main file in GitHub or GitLab, from the remote `origin` of the git checkout |
+| Command line options | The parser that `suite.addOptions()` got, and all options of `ptGrowthSuite` |
+| Infra profiles | `ptProfiles` of `ptGrowthSuite`, with the limits of each container |
+| Deployments | The deployment of the job |
+
+A suite can tell more, or something else:
+
+```
+suite = ptSuite(description="Load tests of the shop", source_url="https://git.example.com/shop/perf")
+suite.setKnownProfiles(profiles)                      # ptProfiles, if the suite is not a ptGrowthSuite
+suite.setKnownDeployments([single_node, cluster])     # all ptDeployment that the suite can run with
+```
+
+`ptGrowthSuite` has the arguments `description`, `source_url` and `deployments`. The default value of an option with a name
+like `password` or `token` is sent as `***`. `--pt-no-code` sends no link that the library has found.
 
 ### Upload pre-generated files with tests results:
 
