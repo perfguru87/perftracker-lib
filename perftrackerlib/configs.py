@@ -181,6 +181,14 @@ def _parse(text, kind):
     return parseLines(text)
 
 
+def hideSecrets(name, value, secrets=re.compile(SECRETS)):
+    """The value of a setting without its passwords. secrets - which names are secrets, None for no names"""
+    if value and secrets and secrets.search(name):
+        return HIDDEN
+    value = _URL_PASSWORD.sub(r'\1:%s@' % HIDDEN, value)
+    return _TEXT_PASSWORD.sub(r'\1=%s' % HIDDEN, value)
+
+
 class ptConfig:
     """
     A configuration of a component. See the readers: fromPostgres(), fromFile() and the others.
@@ -222,11 +230,7 @@ class ptConfig:
         name = str(name)
         if not name.strip() or _fits(name, self._skip):
             return
-        value = _text(value).strip()
-        if value and self._secrets and self._secrets.search(name):
-            value = HIDDEN
-        value = _URL_PASSWORD.sub(r'\1:%s@' % HIDDEN, value)
-        value = _TEXT_PASSWORD.sub(r'\1=%s' % HIDDEN, value)
+        value = hideSecrets(name, _text(value).strip(), self._secrets)
         setting = {'name': name[:MAX_NAME_LEN], 'value': value[:MAX_VALUE_LEN]}
         if unit:
             setting['unit'] = str(unit)[:MAX_UNIT_LEN]

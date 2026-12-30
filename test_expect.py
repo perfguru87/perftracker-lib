@@ -46,6 +46,18 @@ class ExpectTest(unittest.TestCase):
         self.assertIsNone(judge(None, None, USAGE))
         self.assertIsNone(judge([], []))
 
+    def test_unsure(self):
+        """A guard that keeps the results valid. The third item of a value explains it"""
+        guard = ptExpect('Free', 'CPU', '<=', 40, because='a low limit', unsure=True)
+        found = judge([], [guard], {('Free', 'CPU'): (75.0, '%', 'server uses 99% of its limit')})
+        self.assertEqual(found, [{
+            'what': 'Free: CPU', 'op': '<=', 'bound': 40, 'unit': '%', 'guard': True, 'value': 75.0,
+            'because': 'a low limit. server uses 99% of its limit', 'verdict': 'disproved', 'unsure': True}])
+        self.assertEqual(checkExpectations(found), found)
+        self.assertEqual(summary(found), [
+            'guard: Free: CPU is 75 %, expected <= 40, because a low limit. server uses 99% of its limit'])
+        self.assertNotIn('unsure', guard.judge())  # it is not used as a guard
+
     def test_wrong(self):
         for args in (('', 'reads', '<', 1), ('Cache', ' ', '<', 1), ('Cache', 'reads', '!=', 1),
                      ('Cache', 'reads', '<', '1'), ('Cache', 'reads', '<', True), ('Cache', 'reads', '<', float('inf')),
@@ -63,7 +75,7 @@ class ExpectTest(unittest.TestCase):
         for wrong in ('text', [1], [{}], [dict(good, what='')], [dict(good, what='x' * 201)], [dict(good, op='~')],
                       [dict(good, bound=None)], [dict(good, value='1')], [dict(good, verdict='ok')],
                       [dict(good, verdict='proved')], [dict(good, value=1)], [dict(good, unit=1)],
-                      [dict(good, because='x' * 501)], [good] * 51):
+                      [dict(good, because='x' * 501)], [dict(good, unsure=True)], [good] * 51):
             with self.assertRaises(ValueError, msg=wrong):
                 checkExpectations(wrong)
 

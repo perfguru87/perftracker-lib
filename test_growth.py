@@ -18,7 +18,7 @@ from perftrackerlib import growth
 from perftrackerlib.client import ptHost, ptJsonEncoder, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
 from perftrackerlib.expect import ptExpect
-from perftrackerlib.guards import CLIENT_CPU, GUARDS, SERVER_LOG
+from perftrackerlib.guards import CLIENT_CPU, FREE, GUARDS, SERVER_LOG, UNUSED_CPU
 from perftrackerlib.limits import ptResultLimits
 from perftrackerlib.metrics.names import container, db
 from perftrackerlib.rules import ptScaling
@@ -257,6 +257,7 @@ class GrowthTest(unittest.TestCase):
         profiles = ptProfiles({'profiles': {'small': {
             'server': {'cpus': 1}, 'db': {'cpus': 1}, 'client': {'cpus': 4}}}})
         self.running.side_effect = list
+        self.meter.return_value.limited.return_value = {'CPU'}
         self.meter.return_value.stop.return_value = {
             (g.panel, g.series): (95 if g is CLIENT_CPU else 0, '%') for g in GUARDS}
         with tempfile.TemporaryDirectory() as folder:
@@ -270,9 +271,12 @@ class GrowthTest(unittest.TestCase):
                 self.assertEqual(suite.run([Write(self.log)], logs=lambda *a: [ptLog(log)],
                                            problems=lambda: ['perf_db was out of memory']), 1)
         load.assert_called_once_with(['perf_server', 'perf_db'])
-        self.meter.assert_called_once_with('perf_client')
+        self.meter.assert_called_once_with('perf_client', tested=['perf_server', 'perf_db'])
         found = {e['what']: e for e in suite.suite.tests[0].expectations}
         self.assertEqual(found[CLIENT_CPU.what]['verdict'], 'disproved')
+        # Only the CPU has a limit here
+        self.assertEqual([what for what in found if what.startswith(FREE)], [UNUSED_CPU.what])
+        self.assertTrue(found[UNUSED_CPU.what]['unsure'])
         errors = {what: (e['value'], e['guard'], e['verdict']) for what, e in found.items()
                   if what.startswith('Errors')}
         self.assertEqual(errors, {

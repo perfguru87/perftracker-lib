@@ -635,6 +635,7 @@ tested system, and PerfTracker shows them as not valid.
 |-----------------------|-------------------------|
 | Load client | The container `client` uses less than 80% of its CPU limit and 90% of its memory, and its limit stops it for less than 5% of the time. `perf_clients_01` and so on belong to it |
 | Test env | Less than 90% of the CPUs of the Docker host and of this computer, and less than 95% of the memory of the Docker host, are in use |
+| Test env, only unsure | No container of the tested system is above 80% of its CPU, memory or disk limit while more than 40% of the same resource is free in the Docker host. See below |
 | Noise | The containers of the profile are quiet before the step, see `quiet` of `run()` |
 | Errors | No line with ERROR or worse in the logs of the server (`logs` of `run()`) and of the load client (`addLog()`), and no container that stopped or had no memory (`problems`). PerfTracker 1.0.0-alpha.21 and older show these in "Own checks" |
 
@@ -650,12 +651,36 @@ suite.run(tests, guards=GUARDS + [ptExpect(load_client.cpu_percent < 50, because
 suite.run(tests, guards=[], errors=[], quiet=[])                   # nothing
 ```
 
+**A limit that is too low.** The server has 1 CPU and uses all of it, and 80% of the 16 CPUs around it are free: the result is
+about the limit, and the product can probably do more. Then the verdict of the test env is unsure, and it tells what to raise:
+
+    perf_server uses 99% of its limit of 1 CPU, with 80% of the 16 CPUs of the Docker host free
+
+- The result stays valid, and all other checks use it. It needs PerfTracker 1.0.0-alpha.24: an older server shows such a
+  result as not valid
+- The disk has the limits `disk_iops` and `disk_mbps`. Its free part is the share of the time when it had no requests
+- On macOS and Windows, the virtual machine of Docker is compared with the computer in the same way
+- A container without a limit is not checked, and the load client has its own guards
+- If the limit is what you want to test, turn it off, or choose another part that may be free:
+
+```python
+from perftrackerlib.guards import GUARDS, LIMITS, UNUSED_MEMORY
+from perftrackerlib.metrics.names import unused
+
+suite.run(tests, guards=[g for g in GUARDS if g not in LIMITS])         # none of them
+suite.run(tests, guards=[g for g in GUARDS if g is not UNUSED_MEMORY])  # without the one about the memory
+suite.run(tests, guards=[g for g in GUARDS if g not in LIMITS] + [
+    ptExpect(unused.cpu_percent <= 60, because="...", unsure=True)])
+```
+
+An own guard with `unsure=True` works the same: if it is disproved, the result is valid and the verdict is unsure.
+
 `--no-guards` does the same as `guards=[], errors=[]` for one run. The values of the default guards are averages of
 the whole step, and the memory of the client is its highest one. The pressure of the Docker host (PSI) is a bad guard: it is high when a container waits because of its own CPU limit, also if
 most CPUs of the computer are free.
 
 - **The metrics** are `container("server")`, `container("database")`, `container("client")`, `db` (PostgreSQL), `host` and
-  `docker_host`. The guards have `load_client`, `docker_host`, `this_computer` and `errors`, which need no `--metrics-url`.
+  `docker_host`. The guards have `load_client`, `docker_host`, `this_computer`, `unused` and `errors`, which need no `--metrics-url`.
   An editor completes their names. `python3 -m perftrackerlib.metrics` prints them all with their units, and
   `python3 -m perftrackerlib.metrics cache` the ones about the cache.
 - **The names of Grafana work too:** `ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="...")` has the
@@ -794,7 +819,7 @@ for config in stack.configs(suite_with_profiles.nodes):        # ptDockerStack: 
   Each role is in a deployment once, and `uses` tells which roles a component sends its requests to
 - `ptGrowthSuite.describe()` with profiles makes the deployment itself: each container of the profile is a component with one
   instance, and its name and version come from the `software` of its node. Give it `deployment=` for another one
-- On the page 'Suites', the runs of another deployment are another suite, so their trends are not mixed
+- On the page of a suite, the runs of another deployment have their own history, so their trends are not mixed
 - The readers: `fromPostgres` (pg_settings), `fromMySQL` (the global variables), `fromRedis` (CONFIG GET), `fromFile` (JSON,
   YAML with PyYAML installed, TOML from Python 3.11, INI and lines like `name = value`), `fromDict`, `fromEnv`, `fromDockerContainer` (image, command, variables,
   limits, mounts) and `fromKernel` (swappiness, huge pages, the limits of connections and files). Read the running software,
@@ -805,6 +830,31 @@ for config in stack.configs(suite_with_profiles.nodes):        # ptDockerStack: 
   whole file, so do not use it for a file with secrets
 - A job has at most 64 configurations, each with at most 5000 settings. Call `addConfig()` when the product runs, before
   the job is sent for the last time
+
+### Tell what the suite is and what it can run with
+
+Every job tells the version of perftracker-lib, and there is no option to hide it: another version can measure in another
+way. PerfTracker shows it on the page of the job and in every comparison. The job also describes its suite, for the page of the
+suite (from 1.0.0-alpha.23, an older server ignores it). Most of it needs no code:
+
+| What | Where it comes from |
+|---|---|
+| Description | The first paragraph of the docstring of the main file |
+| Link to the source code | The page of the main file in GitHub or GitLab, from the remote `origin` of the git checkout |
+| Command line options | The parser that `suite.addOptions()` got, and all options of `ptGrowthSuite` |
+| Infra profiles | `ptProfiles` of `ptGrowthSuite`, with the limits of each container |
+| Deployments | The deployment of the job |
+
+A suite can tell more, or something else:
+
+```
+suite = ptSuite(description="Load tests of the shop", source_url="https://git.example.com/shop/perf")
+suite.setKnownProfiles(profiles)                      # ptProfiles, if the suite is not a ptGrowthSuite
+suite.setKnownDeployments([single_node, cluster])     # all ptDeployment that the suite can run with
+```
+
+`ptGrowthSuite` has the arguments `description`, `source_url` and `deployments`. The default value of an option with a name
+like `password` or `token` is sent as `***`. `--pt-no-code` sends no link that the library has found.
 
 ### Upload pre-generated files with tests results:
 

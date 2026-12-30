@@ -13,7 +13,7 @@
     "group": {
       "type": "string",
       "description": "Its name in Python before the point: db.cache_read. The metrics of a container are for each part of the tested system: container('server').cpu_user",
-      "enum": ["container", "host", "docker_host", "db", "load_client", "this_computer", "errors"]
+      "enum": ["container", "host", "docker_host", "db", "load_client", "this_computer", "unused", "errors"]
     },
     "code": {
       "type": "string",

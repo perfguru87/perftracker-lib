@@ -35,11 +35,13 @@ from dateutil import parser
 
 from optparse import OptionParser, OptionGroup
 
+from perftrackerlib import __version__ as LIB_VERSION
 from perftrackerlib import heartbeat as pt_heartbeat
 from perftrackerlib import lock as pt_lock
 from perftrackerlib.code import ptCode, here
 from perftrackerlib.expect import checkExpectations
 from perftrackerlib.redact import ptRedact
+from perftrackerlib.suite_info import ptSuiteInfo
 from perftrackerlib.helpers.tee import Tee
 from perftrackerlib.helpers.decorators import cached_property
 from perftrackerlib.helpers.ptshell import ptShell, ptShellFromFile
@@ -975,7 +977,8 @@ class ptSuite:
                  suite_name=None, suite_ver=None,
                  uuid1=None, append=False, replace=False, begin=None, end=None, links=None,
                  pt_server_url=PT_SERVER_DEFAULT_URL, save_to_file=None, heartbeat=True, live_results=True,
-                 live_output=True, lock=pt_lock.HOST, redact_paths=True):
+                 live_output=True, lock=pt_lock.HOST, redact_paths=True, description=None, source_url=None,
+                 deployments=None):
         """
         job_name   - job title on portal: '[disk tests] KVM 2.6.32'
         redact_paths - hide the full paths of this computer in what goes to the server, see `redact` and redact.py
@@ -983,6 +986,8 @@ class ptSuite:
                      any computers), or None. start() takes the lock and waits while another job has it. It needs the
                      heartbeat. A suite can also change `self.lock` before start(), and the user has --pt-lock
         suite_name - suite name to filter/search: 'disk tests'
+        description, source_url, deployments - what the suite is, for its page: a text, a link to its code, and all
+                     ptDeployment that it can run with. See perftrackerlib.suite_info, most of it is found by itself
         uuid       - unique job run uuid, pass existing one to overwrite/append data
         append     - set to True to append data to existing job data with given uuid
         begin      - time when job started (must have the datetime.datetime type)
@@ -1021,6 +1026,13 @@ class ptSuite:
         # written here before the job is sent. An older server ignores them
         self.deployment = None
         self.configs = []
+        # The version of this library, and what the suite is: they are written here before the job is sent. A job from
+        # a file keeps the ones of the file
+        self.lib_ver = None
+        self.suite_info = None
+        self._info = ptSuiteInfo(description, source_url)
+        self._info.setDeployments(deployments)
+        self._from_json = False
         self._deployment = None
         self._configs = []  # [(ptConfig, uuid of its attached file)]
         self.volume = None  # from setVolume()
@@ -1291,6 +1303,7 @@ class ptSuite:
             'cmdline': self.cmdline,
             'suite_name': self.suite_name,
             'suite_ver': self.suite_ver,
+            'lib_ver': self.lib_ver or LIB_VERSION,
             'product_name': self.product_name,
             'product_ver': self.product_ver,
             'begin': begin.isoformat(),
@@ -1578,6 +1591,7 @@ class ptSuite:
                     obj.__dict__[el_name] = type(member)(json_obj[el_name])
 
         _initFromJson(self, json_obj)
+        self._from_json = True
 
         # For getTest(), and for the numbers of the tests that are added later
         for test in self.tests:
@@ -1603,6 +1617,19 @@ class ptSuite:
         self._deployment = deployment
         self.deployment = None
 
+    def setKnownDeployments(self, deployments):
+        """All ptDeployment that the suite can run with, for its page. The one of the job is always there"""
+        self._info.setDeployments(deployments)
+
+    def setKnownProfiles(self, profiles):
+        """
+        All profiles of the limits that the suite can run with. The page of the job and the page of the suite show them.
+        ptGrowthSuite does it by itself.
+
+        profiles - ptProfiles
+        """
+        self._info.setProfiles(profiles)
+
     def addConfig(self, config):
         """
         Adds the settings that a component ran with. The page of the job shows them, and a comparison tells which
@@ -1621,11 +1648,15 @@ class ptSuite:
         return config
 
     def _describeProfiles(self):
-        """The deployment and the configurations as they are now: a suite can change them until the job is sent"""
+        """The version of the library, the suite, and the deployment and the configurations as they are now: a suite can
+        change them until the job is sent"""
         if self._deployment is not None:
             self.deployment = self._deployment.toDict()
         if self._configs:
             self.configs = [config.toDict(file) for config, file in self._configs]
+        self.lib_ver = self.lib_ver or LIB_VERSION
+        if not self._from_json:  # the options of the program that uploads a file are not the ones of the suite
+            self.suite_info = self._info.toDict(self.deployment)
 
     def toJson(self, pretty=False):
         self._describeProfiles()
@@ -1749,8 +1780,10 @@ class ptSuite:
         g.add_option("--pt-no-live-output", action="store_true",
                      help="Do not send what this process prints to stdout and stderr, so the job has no 'Test output'")
         option_parser.add_option_group(g)
+        self._info.setParser(option_parser)
 
     def handleOptions(self, options):
+        self._info.readOptions()
         if not options:
             return
 
@@ -1798,6 +1831,7 @@ class ptSuite:
             self._live_output = False
         if _exists(options, 'pt_no_code'):
             self.code.off()
+            self._info.no_source = True
         if _exists(options, 'pt_keep_paths'):
             self._redact = None
         if _exists(options, 'pt_lock'):

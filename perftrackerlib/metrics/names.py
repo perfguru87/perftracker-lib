@@ -294,6 +294,26 @@ class this_computer:
     Linux, see docker_host there. Unit: %"""
 
 
+class unused:
+    """What is free around a container at its limit, see perftrackerlib.starved. They need no --metrics-url"""
+
+    cpu_percent = ptMetric(
+        'Free while a limit is reached', 'CPU', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.unused_cpu_percent.v1')
+    """The free part of the CPUs around a container that uses more than 80% of its CPU limit, or 0 if there is none. The
+    Docker host is inside of this computer in the same way, except on Linux. Unit: %"""
+    memory_percent = ptMetric(
+        'Free while a limit is reached', 'memory', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.unused_memory_percent.v1')
+    """The free part of the memory around a container that uses more than 80% of its memory limit, or 0 if there is
+    none. The Docker host is inside of this computer in the same way, except on Linux. Unit: %"""
+    disk_percent = ptMetric(
+        'Free while a limit is reached', 'disk', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.unused_disk_percent.v1')
+    """The share of the time when the disk had no requests while a container used more than 80% of a limit of the disk,
+    requests or bytes per second, or 0 if there is none. Unit: %"""
+
+
 class errors:
     """What went wrong during a step, see perftrackerlib.guards"""
 
@@ -311,7 +331,7 @@ class errors:
     """Containers of the tested system that stopped or had no memory during the step"""
 
 
-GROUPS = (host, docker_host, db, load_client, this_computer, errors)
+GROUPS = (host, docker_host, db, load_client, this_computer, unused, errors)
 
 
 def _metrics(group):
