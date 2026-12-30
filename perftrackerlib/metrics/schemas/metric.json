@@ -2,7 +2,7 @@
   "$id": "gts://gts.pt.perftracker.core.metric.v1~",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Metric",
-  "description": "What a suite can expect from the load of the tested system during a test. It is a series of the dashboard of a run",
+  "description": "What a suite can expect from the load of the tested system during a test. It is a series of the dashboard of a run, or a value of the guards",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -13,7 +13,7 @@
     "group": {
       "type": "string",
       "description": "Its name in Python before the point: db.cache_read. The metrics of a container are for each part of the tested system: container('server').cpu_user",
-      "enum": ["container", "host", "docker_host", "db"]
+      "enum": ["container", "host", "docker_host", "db", "load_client", "this_computer", "errors"]
     },
     "code": {
       "type": "string",
@@ -22,7 +22,7 @@
     },
     "panel": {
       "type": "string",
-      "description": "The title of the panel in Grafana. {part} is the part of the tested system: server, database, client",
+      "description": "The title of the panel in Grafana, or the name of the group of the guards. {part} is the part of the tested system: server, database, client",
       "minLength": 1
     },
     "series": {

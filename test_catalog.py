@@ -9,6 +9,7 @@ import sys
 import unittest
 
 from perftrackerlib.expect import ptExpect
+from perftrackerlib.guards import GUARDS, LOG_ERRORS
 from perftrackerlib.metrics import usage
 from perftrackerlib.metrics.metric import mistakes
 from perftrackerlib.metrics.names import byCode, byName, container, db, docker_host, host
@@ -58,8 +59,12 @@ class CatalogTest(unittest.TestCase):
         measured = [(chart, series, 0.5) for chart in usage.charts(usage.Expressions('r1', '1s'))
                     for series in chart.series]
         found = {name: unit for name, (_, unit) in usage.values(measured).items()}
-        self.assertEqual({name: m.unit for name, m in byName(PARTS).items()}, found)
         self.assertEqual(len(found), len(measured))
+        # These are measured without the dashboard, see test_guards.py
+        guards = {(g.panel, g.series): '%' for g in GUARDS}
+        guards.update({(e.panel, e.series): '' for e in LOG_ERRORS})
+        self.assertFalse(set(guards) & set(found))
+        self.assertEqual({name: m.unit for name, m in byName(PARTS).items()}, {**found, **guards})
 
     def test_the_names_are_generated(self):
         done = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'generate-metric-names.py'), '--check'],
@@ -120,6 +125,9 @@ class NamesTest(unittest.TestCase):
 
 
 class MistakesTest(unittest.TestCase):
+    def test_the_default_guards_are_known(self):
+        self.assertEqual(mistakes(GUARDS + LOG_ERRORS, byName(PARTS)), [])
+
     def of(self, *expectations):
         found = mistakes(expectations, byName(PARTS))
         for text in found:

@@ -85,29 +85,38 @@ class ptDockerLoad:
             raise OSError("Docker has no local socket: '%s'" % host)
         return host[len('unix://'):]
 
-    def _stats(self, container):
-        if self._connection is None:
-            self._connection = _Connection(self._socketPath())
-        self._connection.request('GET', '/containers/%s/stats?stream=false&one-shot=true' % quote(container))
-        answer = self._connection.getresponse()
-        data = answer.read()
+    def get(self, path):
+        """The answer of Docker, from its JSON. Raises OSError or ValueError"""
+        try:
+            if self._connection is None:
+                self._connection = _Connection(self._socketPath())
+            self._connection.request('GET', path)
+            answer = self._connection.getresponse()
+            data = answer.read()
+        except (http.client.HTTPException, OSError, subprocess.SubprocessError) as e:
+            self._connection = None
+            raise OSError(str(e) or type(e).__name__)
         if answer.status != 200:
-            raise OSError("no load of the container '%s': %s" % (container, answer.status))
+            raise OSError("Docker answers %s to %s" % (answer.status, path))
         return json.loads(data.decode('utf-8'))
+
+    def stats(self, container):
+        """What a container has used since its start, see the Docker API"""
+        return self.get('/containers/%s/stats?stream=false&one-shot=true' % quote(container))
 
     def __call__(self):
         """(CPU seconds, bytes of the disk) of all containers together. Raises OSError or ValueError"""
         cpu = disk = 0
         try:
             for container in self._containers:
-                stats = self._stats(container)
+                stats = self.stats(container)
                 cpu += ((stats.get('cpu_stats') or {}).get('cpu_usage') or {}).get('total_usage') or 0
                 for item in (stats.get('blkio_stats') or {}).get('io_service_bytes_recursive') or []:
                     if str(item.get('op')).lower() in ('read', 'write'):
                         disk += item.get('value') or 0
-        except (http.client.HTTPException, OSError, ValueError, subprocess.SubprocessError) as e:
+        except ValueError as e:
             self._connection = None
-            raise OSError(str(e) or type(e).__name__)
+            raise OSError(str(e))
         return cpu / 1e9, disk
 
 

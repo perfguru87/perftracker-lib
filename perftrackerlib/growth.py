@@ -55,6 +55,7 @@ __license__ = "MIT"
 import datetime
 import logging
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from optparse import OptionParser
@@ -63,6 +64,8 @@ from typing import Any, Callable, Optional
 from perftrackerlib.heartbeat import pausedSec
 from perftrackerlib import expect as pt_expect
 from perftrackerlib.code import here
+from perftrackerlib.guards import (CLIENT, CLIENT_LOG, CONTAINERS, GUARDS, HOST, LOG_ERRORS, SERVER_LOG, THIS,
+                                   countLogErrors, ptGuardMeter, runningContainers)
 from perftrackerlib.client import checkStyle, expectedGrowth, expectedSpeedup, ptHost, ptStyle, ptSuite, ptTest, ptVM
 from perftrackerlib.metrics.metric import mistakes
 from perftrackerlib.metrics.names import byName
@@ -281,6 +284,9 @@ VOLUME_INTERVAL_SEC = 60
 VOLUME_MAX_PART = 0.05
 
 
+# The load client in a profile of the limits
+CLIENT_ROLE = 'client'
+
 # More rounds than any run has. The number of a test in the job is the number of its chart and of its point
 MAX_ROUNDS = 100000
 
@@ -333,6 +339,8 @@ class ptGrowthSuite:
         self._after_round = None
         self._problems = None
         self._guards = None
+        self._errors = None
+        self._meter = None  # ptGuardMeter
         self._quiet = None  # ptQuietWatch
         self._before = None  # ptStep that has just ended
         self._judged = []  # (name of a step, begin, its ptStep, rate, tests) that wait for their usage
@@ -366,6 +374,9 @@ class ptGrowthSuite:
         add('--settle', type=float, default=ptSettle.most,
             help="wait for the work after a step at most so long, see quiet of run() (seconds), 0 to only make the "
                  "pause, default %default")
+        add('--no-guards', action='store_true',
+            help="do not check the load client, this computer and the errors in the logs of each step, see "
+                 "perftrackerlib.guards")
         add('--metrics-url', default=metrics_url,
             help="VictoriaMetrics of PerfTracker, empty to collect no metrics, default '%default'")
         add('--grafana-url', default=grafana_url, help="for the links in the job, default '%default'")
@@ -464,7 +475,7 @@ class ptGrowthSuite:
         self._run_dashboard = dashboard
 
     def run(self, tests, after_round=None, problems=None, logs=None, start=0, volume=None, guards=None,
-            quiet=None):
+            quiet=None, errors=None):
         """
         Runs the rounds. Returns the exit code: 1 if a test has errors.
 
@@ -483,19 +494,30 @@ class ptGrowthSuite:
                       less often
         guards      - [ptExpect] about the test itself, checked for every step: the load client has enough CPU, nothing
                       else loads the computer. If one is disproved, then the results of the step say nothing about the
-                      tested system: PerfTracker shows them as not valid. See perftrackerlib.expect. The verdicts
-                      arrive after each round. They need --metrics-url, without it nothing is measured. They do not
-                      change the errors of the tests and the exit code
+                      tested system: PerfTracker shows them as not valid. See perftrackerlib.expect. By default it is
+                      perftrackerlib.guards.GUARDS, which need no --metrics-url. An own list replaces them, and [] is
+                      none. They do not change the errors of the tests and the exit code
+        errors      - [ptExpect] about the errors that are not failed requests: lines in the logs of the step, see
+                      `logs` and addLog(), and stopped containers, see `problems`. By default it is
+                      perftrackerlib.guards.LOG_ERRORS, and [] is none
         quiet       - names of the containers of the tested system: ["perf_server", "perf_database"]. Then each step
                       waits after its pause until they are quiet: their CPU and disk are near the level before the first
                       step. It takes from half a second up to --settle, or up to `settle` of the step before.
-                      PerfTracker shows the tests that started too early. The pause can be short then: --pause 0
+                      PerfTracker shows the tests that started too early. The pause can be short then: --pause 0.
+                      By default it is all containers of the profile except the load client, and [] is none
         """
+        roles = list(self.profile.containers) if self.profile else []
+        if quiet is None:
+            quiet = runningContainers(self._containerName(role) for role in roles if role != CLIENT_ROLE)
         self._quiet = ptQuietWatch(ptDockerLoad(quiet)) if quiet and self.options.settle else None
         self._before = None
         self._after_round = after_round
         self._problems = problems
-        self._guards = list(guards) if guards else None
+        is_off = self.options.no_guards
+        self._guards = [] if is_off else self._measurable(roles) if guards is None else list(guards)
+        self._errors = [] if is_off else list(LOG_ERRORS if errors is None else errors)
+        client = self._containerName(CLIENT_ROLE) if CLIENT_ROLE in roles else None
+        self._meter = ptGuardMeter(client) if any(g.panel in (CLIENT, HOST, THIS) for g in self._guards) else None
         self._logs = logs
         self._volume = volume
         self._volume_steps, self._volume_due = 0, 0
@@ -508,6 +530,18 @@ class ptGrowthSuite:
             return self._run(tests, start)
         finally:
             self._metrics.stop()
+
+    def _containerName(self, role):
+        names = self._container_names
+        return names[role] if isinstance(names, dict) else names % role
+
+    @staticmethod
+    def _measurable(roles):
+        """The predefined guards without the ones that nobody can measure in this suite"""
+        found = [g for g in GUARDS if g.panel != THIS or sys.platform != 'linux']
+        if CLIENT_ROLE in roles:
+            return found
+        return [g for g in found if g.panel == THIS or g.panel == HOST and sys.platform == 'linux']
 
     def reportCommand(self, cmdline):
         """PerfTracker shows this command while the current step is running. Can be on_start of ptK6"""
@@ -522,13 +556,30 @@ class ptGrowthSuite:
         """
         self._step_logs.append(ptLog(str(path), kind, description))
 
-    def _attachLogs(self, step, tests, begin, end):
-        """The logs must not break a run: the results are more important"""
+    def _logsOfStep(self, step, begin, end):
+        """(logs, {kind: number of errors in them}). The kinds that nobody could read are not there. The logs must not
+        break a run: the results are more important"""
         logs, self._step_logs = self._step_logs, []
+        if self._logs_off and not self._errors:
+            return [], {}
+        errors = {'client': 0} if logs else {}
+        try:
+            if self._logs:
+                logs = list(self._logs(begin, end)) + logs
+                errors['server'] = 0
+        except Exception as e:
+            logging.warning("step '%s': there are no logs: %s" % (step.name, e))
+        for log in logs if self._errors else ():
+            try:
+                errors[log.kind] += countLogErrors(log.path)
+            except (KeyError, OSError):
+                errors.pop(log.kind, None)
+        return logs, errors
+
+    def _attachLogs(self, step, tests, logs):
         if self._logs_off:
             return
         try:
-            logs = list(self._logs(begin, end) if self._logs else []) + logs
             for log in logs:
                 if self.suite.attachTestLog(tests, log.path, log.kind, log.description, log.filename) is None:
                     self._logs_off = True  # there is no server, or it stores no files
@@ -624,7 +675,7 @@ class ptGrowthSuite:
                     checkStyle(step.style)
                     expectedSpeedup(step.speedup)
                     step.rulesOf()
-                    for text in mistakes(list(step.expect or ()) + (self._guards or []), known):
+                    for text in mistakes(list(step.expect or ()) + (self._guards or []) + (self._errors or []), known):
                         wrong.setdefault(text, step.name)
                     steps.append((test, size, step))
                     for chart in step.charts:
@@ -650,8 +701,8 @@ class ptGrowthSuite:
     def _showCode(self, step, group, tag, result=None):
         """Tells where the rules of a chart are written"""
         places = step.codeOf(result)
-        for guard in self._guards or ():
-            places['expect: ' + guard.what] = [guard.code]
+        for expected in (self._guards or []) + (self._errors or []):
+            places['expect: ' + expected.what] = [expected.code]
         if 'limit' not in places and self._limitOf(group, tag) is not None:
             places['limit'] = [self._limits.code]
         growth = {name: getattr(result, name, None) or getattr(step, name) for name in ('expected', 'threshold')}
@@ -708,10 +759,13 @@ class ptGrowthSuite:
                          'category': step.x or self._category(size), 'description': step.description}
         self._reportCurrent()
         self._step_logs = []
+        if self._meter:
+            self._meter.start()
         run_begin = time.time()
         try:
             results = list(step.run())
         finally:
+            room = self._meter.stop() if self._meter else {}
             self._current = None
             self._reportCurrent()
             self._before = step
@@ -733,27 +787,42 @@ class ptGrowthSuite:
         for result in results:
             result.errors += len(problems)
             tests.append(self._addResult(step, result, size, begin, end, noise))
-        self._attachLogs(step, tests, begin, end)
+        logs, errors = self._logsOfStep(step, begin, end)
+        self._attachLogs(step, tests, logs)
         if self.suite._uploaded:  # the first round can take long, and people look at it already
             self.suite.code.upload(every=60)
-        if step.expect or self._guards:
+        if step.expect or self._guards or self._errors:
+            # What is known without the metrics
+            usage = {**room, **{(e.panel, e.series): (errors[kind], '') for kind, e in (
+                ('client', CLIENT_LOG), ('server', SERVER_LOG)) if kind in errors}}
+            if self._problems:
+                usage[(CONTAINERS.panel, CONTAINERS.series)] = (len(problems), '')
             duration = (end - begin).total_seconds()
             loops = max(result.loops for result in results)
-            self._judged.append((step.name, begin, step, loops / duration if loops and duration > 0 else None, tests))
+            rate = loops / duration if loops and duration > 0 else None
+            for test in tests:
+                test.expectations = pt_expect.judge(self._expected(step, usage), self._guards, usage, rate)
+            self._judged.append((step.name, begin, step, rate, tests, usage))
 
     def _judge(self, usages):
         """Gives the verdicts of the expectations to the tests of the last steps, by the usage of these steps"""
         usages = {(name, begin): usage for name, begin, usage in usages}
         judged, self._judged = self._judged, []
-        for name, begin, step, rate, tests in judged:
-            # Without metrics, or if they have failed for this step, nothing is measured, and the tests keep it so
-            found = pt_expect.judge(step.expect, self._guards, usages.get((name, begin)), rate)
+        for name, begin, step, rate, tests, known in judged:
+            # Without metrics, or if they have failed for this step, only `known` is measured
+            usage = {**(usages.get((name, begin)) or {}), **known}
+            found = pt_expect.judge(self._expected(step, usage), self._guards, usage, rate)
             wrong = pt_expect.summary(found)
             self.disproved += len(wrong)
             if wrong:
                 logging.warning("step '%s': %s" % (name, '; '.join(wrong)))
             for test in tests:
                 test.expectations = found
+
+    def _expected(self, step, usage):
+        """A suite without logs has not promised anything about them"""
+        errors = [e for e in self._errors or () if e not in LOG_ERRORS or (e.panel, e.series) in usage]
+        return list(step.expect or ()) + errors
 
     @staticmethod
     def _datetime(moment):

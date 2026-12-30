@@ -147,15 +147,20 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(rows['Server'], ['CPU, cores', 'Memory', 'Disk requests', 'Disk traffic', 'Network'])
         self.assertEqual([p['title'][:10] for p in board['panels'] if p['id'] == STICKY], ['Saturation'])
         self.assertEqual([(a['name'], a['enable']) for a in board['annotations']['list']], [('Steps', True)])
+        # The limits have the name of a container in another label, and there is no filter by the usual one
+        limits = re.findall(r'perf_limit\{(.*?)\}', ' '.join(
+            t['expr'] for p in board['panels'] for t in p.get('targets', [])))
+        self.assertTrue(limits)
+        self.assertFalse([labels for labels in limits if re.search(r'\bname\b', labels)])
 
     def test_dashboard_of_a_suite(self):
         rows = [ptRow('A', [ptChart('one', {'x': '1', 'y': '2'}, 'ms', right={'y': 'short'}, colors={'x': 'red'}),
                             ptChart('two', {'x': '1'})]),
                 ptRow('B', [ptChart('three', {'x': '1'}, width=24)], collapsed=True)]
         board = runDashboard('perf-run-my', 'My', rows, hide=['perftracker', 'host'], links={'My product': 'my'},
-                             titles={'server': 'Gears server'})
+                             titles={'server': 'API server'})
         found = self.rows(board)
-        self.assertEqual(list(found), ['Saturation', 'A', 'B', 'Gears server', 'Database', 'Test Client', 'PostgreSQL'])
+        self.assertEqual(list(found), ['Saturation', 'A', 'B', 'API server', 'Database', 'Test Client', 'PostgreSQL'])
         self.assertEqual((found['A'], found['B']), (['one', 'two'], ['three']))
         self.assertEqual(board['links'][0]['url'], '/grafana/d/my?var-run=$run&${comparison:queryparam}')
         one = next(panel for panel in board['panels'] if panel['title'] == 'one')

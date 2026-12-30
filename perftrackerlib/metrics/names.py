@@ -167,6 +167,14 @@ class docker_host:
         'Pressure of the Docker host', 'memory', '%', False,
         'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_pressure_memory.v1')
     """Share of the time when some process waited for memory. Unit: %"""
+    cpu_percent = ptMetric(
+        'Docker host', 'CPU used', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_cpu_percent.v1')
+    """The used CPU, as a share of all CPUs of the Docker host. It is an average of the whole step. Unit: %"""
+    memory_percent = ptMetric(
+        'Docker host', 'memory used', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_memory_percent.v1')
+    """The used memory, as a share of all memory of the Docker host. It is the value at the end of the step. Unit: %"""
 
 
 class db:
@@ -257,7 +265,53 @@ class db:
     """Checkpoints because the write-ahead log is full: too much is written for max_wal_size"""
 
 
-GROUPS = (host, docker_host, db)
+class load_client:
+    """The containers that make the load, see perftrackerlib.guards. They need no --metrics-url"""
+
+    cpu_percent = ptMetric(
+        'Load client', 'CPU used, % of its limit', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.load_client_cpu_percent.v1')
+    """The CPU of the load client, as a share of its limit, or of all CPUs if it has none. It is an average of the whole
+    step. Unit: %"""
+    throttled_percent = ptMetric(
+        'Load client', 'time stopped by its CPU limit', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.load_client_throttled_percent.v1')
+    """Share of the time when the load client was stopped by its CPU limit. Unit: %"""
+    memory_percent = ptMetric(
+        'Load client', 'memory used, % of its limit', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.load_client_memory_percent.v1')
+    """The highest memory of the load client during the step, as a share of its limit, or of the memory of the Docker
+    host if it has none. Unit: %"""
+
+
+class this_computer:
+    """The computer that runs the suite, around the virtual machine of Docker"""
+
+    cpu_percent = ptMetric(
+        'This computer', 'CPU used', '%', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.this_computer_cpu_percent.v1')
+    """The used CPU, as a share of all CPUs of the computer around the virtual machine of Docker. It is not measured on
+    Linux, see docker_host there. Unit: %"""
+
+
+class errors:
+    """What went wrong during a step, see perftrackerlib.guards"""
+
+    server_log_lines = ptMetric(
+        'Errors', 'lines in the logs of the tested system', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_server_log_lines.v1')
+    """Lines with the level ERROR or worse in the logs of the tested system"""
+    client_log_lines = ptMetric(
+        'Errors', 'lines in the logs of the load client', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_client_log_lines.v1')
+    """Lines with the level ERROR or worse in the logs of the load client"""
+    failed_containers = ptMetric(
+        'Errors', 'containers that stopped or had no memory', '', False,
+        'gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_failed_containers.v1')
+    """Containers of the tested system that stopped or had no memory during the step"""
+
+
+GROUPS = (host, docker_host, db, load_client, this_computer, errors)
 
 
 def _metrics(group):
