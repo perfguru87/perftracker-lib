@@ -796,7 +796,7 @@ for config in stack.configs(suite_with_profiles.nodes):        # ptDockerStack: 
   instance, and its name and version come from the `software` of its node. Give it `deployment=` for another one
 - On the page 'Suites', the runs of another deployment are another suite, so their trends are not mixed
 - The readers: `fromPostgres` (pg_settings), `fromMySQL` (the global variables), `fromRedis` (CONFIG GET), `fromFile` (JSON,
-  YAML, TOML, INI and lines like `name = value`), `fromDict`, `fromEnv`, `fromDockerContainer` (image, command, variables,
+  YAML with PyYAML installed, TOML from Python 3.11, INI and lines like `name = value`), `fromDict`, `fromEnv`, `fromDockerContainer` (image, command, variables,
   limits, mounts) and `fromKernel` (swappiness, huge pages, the limits of connections and files). Read the running software,
   and not the file that somebody meant to use
 - Secrets stay on your computer. The value of a setting with a name like `password`, `secret`, `token` or `api_key` is sent

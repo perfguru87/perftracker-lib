@@ -184,10 +184,16 @@ class ConfigTest(unittest.TestCase):
             config = ptConfig.fromFile(file('server.json', '{"http": {"port": 8000}, "token": "abc"}'), 'server')
             self.assertEqual((config.name, config.file), ('server.json', None))
             self.assertEqual(values(config), {'http.port': '8000', 'token': HIDDEN})
-            yaml = file('s.yaml', 'http:\n  port: 8000\n  hosts: [a, b]\n')
-            self.assertEqual(values(ptConfig.fromFile(yaml, 'server')),
-                             {'http.port': '8000', 'http.hosts.0': 'a', 'http.hosts.1': 'b'})
-            self.assertEqual(len(ptConfig.fromFile(file('empty.yml', ''), 'server')), 0)
+            try:
+                import yaml  # noqa: F401
+            except ImportError:  # PyYAML is not a requirement of the library
+                with self.assertRaisesRegex(ValueError, 's.yaml: install PyYAML'):
+                    ptConfig.fromFile(file('s.yaml', 'http:\n  port: 8000\n'), 'server')
+            else:
+                path = file('s.yaml', 'http:\n  port: 8000\n  hosts: [a, b]\n')
+                self.assertEqual(values(ptConfig.fromFile(path, 'server')),
+                                 {'http.port': '8000', 'http.hosts.0': 'a', 'http.hosts.1': 'b'})
+                self.assertEqual(len(ptConfig.fromFile(file('empty.yml', ''), 'server')), 0)
             self.assertEqual(values(ptConfig.fromFile(file('s.ini', '[DEFAULT]\nlevel = info\n[http]\nPort = 8000\n'),
                                                       'server')), {'level': 'info', 'http.Port': '8000'})
             postgres = file('postgresql.conf', "shared_buffers = 1GB  # a quarter of the memory\nfsync = off\n")
