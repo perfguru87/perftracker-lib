@@ -730,6 +730,34 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual([(child.name, child.cpus) for child in node.children], [('perf_db', 4)])
         self.assertIn('Profiles (--profile):', suite.parser.format_help())
 
+    def test_deployment(self):
+        profiles = ptProfiles({'profiles': {'small': {'server': {'cpus': 1}, 'database': {'cpus': 2}}}})
+
+        def described(**kwargs):
+            suite = self.suite(profiles=profiles, container_names='perf_%s')
+            suite.suite.registerHost = mock.Mock()
+            suite.describe('product', **kwargs)
+            return suite
+
+        # Each container of the profile is a component, on its node
+        suite = described()
+        self.assertEqual(sorted(suite.nodes), ['database', 'server'])
+        suite.nodes['database'].software = {'PostgreSQL': '16.4'}
+        job = json.loads(suite.suite.toJson())
+        self.assertEqual(job['deployment']['name'], 'single-node')
+        self.assertEqual({c['role']: (c.get('name'), c['nodes']) for c in job['deployment']['components']},
+                         {'server': (None, [str(suite.nodes['server'].uuid)]),
+                          'database': ('PostgreSQL', [str(suite.nodes['database'].uuid)])})
+        # The one of the suite
+        own = growth.ptDeployment('3 servers').add('server', instances=3)
+        self.assertEqual(json.loads(described(deployment=own).suite.toJson())['deployment']['name'], '3 servers')
+        self.assertNotIn('deployment', json.loads(described(deployment=False).suite.toJson()))
+        # Without profiles nobody knows the parts
+        suite = self.suite()
+        suite.suite.registerHost = mock.Mock()
+        suite.describe('product')
+        self.assertNotIn('deployment', json.loads(suite.suite.toJson()))
+
     def test_describe_command_line(self):
         suite = self.suite('--pt-product-version', 'v2')
         suite.suite.registerHost = mock.Mock()

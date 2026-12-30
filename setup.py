@@ -79,7 +79,7 @@ setup(
     # $ pip install -e .[dev,test]
     extras_require={
         'perf': ['psutil'],  # perftrackerlib.metrics.host
-        'test': ['pycodestyle', 'coverage', 'psutil'],
+        'test': ['pycodestyle', 'coverage', 'psutil', 'PyYAML'],  # PyYAML: ptConfig.fromFile() of a YAML file
     },
 
     # If there are data files included in your packages that need to be

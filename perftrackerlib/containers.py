@@ -134,14 +134,18 @@ class ptProfile:
         Adds the containers with their limits to a node of the job.
 
         names - how the containers are called: 'perf_%s', or {service: name}
+
+        Returns the new nodes: {service: ptVM}
         """
+        nodes = {}
         for service, limits in self.containers.items():
             name = names.get(service, service) if isinstance(names, dict) else names.replace('%s', service)
             whole = limits.cpus == int(limits.cpus)  # the server has only whole CPUs, params have the exact number
-            node.addNode(ptVM(
+            nodes[service] = node.addNode(ptVM(
                 name, virt_type='Docker container', params=str(limits), cpus=int(limits.cpus) if whole else 0,
                 ram_mb=int(limits.memory_gb * 1024), disk_iops=int(limits.disk_iops) or None,
                 disk_mbps=int(limits.disk_mbps) or None))
+        return nodes
 
 
 class ptProfiles:

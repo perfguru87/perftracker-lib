@@ -81,6 +81,28 @@ class StackTest(unittest.TestCase):
         with open(limits) as f:
             self.assertEqual(set(json.load(f)["services"]), {"server", "database"})
 
+    def test_configs(self):
+        stack = self.stack()
+        about = {"Config": {"Image": "shop", "Env": ["APP_POOL=20", "APP_TOKEN=abc", "BUILD=7"]},
+                 "HostConfig": {"NanoCpus": 2000000000}}
+        stack.answers = {"inspect my_perf_server": json.dumps([about]),
+                         "inspect my_perf_database": ptDockerException("No such container"),
+                         "cat /proc/sys/vm/swappiness": "60", "cat ": ptDockerException("No such file")}
+        node = mock.Mock()
+        with self.assertLogs(level="WARNING") as logs:
+            server, kernel = stack.configs({"server": node}, skip=["env.BUILD"])
+        self.assertIn("no configuration of the container of the database", logs.output[0])
+        self.assertEqual((server.component, server.name, server.node), ("server", "Container", node))
+        self.assertEqual({setting["name"]: setting["value"] for setting in server.settings},
+                         {"image": "shop", "cpus": "2", "memory": "unlimited", "env.APP_POOL": "20",
+                          "env.APP_TOKEN": "***"})
+        self.assertEqual((kernel.component, kernel.settings), ("kernel", [{"name": "vm.swappiness", "value": "60"}]))
+        self.assertIn("exec my_perf_server cat /proc/sys/vm/swappiness", stack.commands)
+        self.assertEqual([config.component for config in stack.configs(kernel=False)], ["server"])
+        # No container runs: no kernel to read
+        stack.answers = {"inspect": ptDockerException("No such container")}
+        self.assertEqual(stack.configs(), [])
+
     def test_port_is_asked_again_after_a_restart(self):
         stack = self.stack()
         stack.answers = {"port server": "0.0.0.0:5001"}

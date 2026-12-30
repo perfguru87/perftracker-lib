@@ -18,6 +18,8 @@ libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/containers.py", 0),
         ("perftrackerlib/guards.py", 0),
         ("perftrackerlib/stack.py", 0),
+        ("perftrackerlib/deployment.py", 0),
+        ("perftrackerlib/configs.py", 0),
         ("perftrackerlib/metrics/victoria.py", 0),
         ("perftrackerlib/metrics/host.py", 0),
         ("perftrackerlib/metrics/usage.py", 0),
@@ -101,7 +103,7 @@ def test_all():
 
     test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_expect "
              "test_catalog test_limits test_rules test_containers test_redact test_guards test_kinds "
-             "test_stack" % sys.executable)
+             "test_stack test_deployment test_configs" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:

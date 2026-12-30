@@ -761,6 +761,51 @@ class Stack(ptDockerStack):
 - Two suites with the same `lock` file can't run at the same time
 - `stop()` removes the containers, and the data of the database stays
 
+### Tell where the job ran: the environment, the deployment and the configuration
+
+A result means little without three things, and one changed field in any of them can change every result. PerfTracker keeps
+them apart, shows each of them on the page of the job, and tells what differs when you compare jobs (from 1.0.0-alpha.22,
+an older server ignores them):
+
+| What | It answers | How to send it |
+|---|---|---|
+| Environment | What do the computers and the containers have: CPU, memory, disk, their limits | `ptHost`, `ptVM`, `ptProfiles` |
+| Deployment | Which parts does the product have, how many instances, in which mode, on which nodes | `ptDeployment` |
+| Configuration | Which settings did each part run with | `ptConfig` |
+
+```
+from perftrackerlib.deployment import ptDeployment
+from perftrackerlib.configs import ptConfig
+
+deployment = ptDeployment("3 servers, database with replicas")
+deployment.add("server", "Shop", instances=3, mode=ptDeployment.REPLICATED, nodes=servers, uses=["database", "cache"])
+deployment.add("database", "PostgreSQL", "16.4", instances=3, mode=ptDeployment.PRIMARY_REPLICA, nodes=databases)
+deployment.add("cache", "Redis", managed=True)                 # a service of the cloud
+suite.setDeployment(deployment)
+
+suite.addConfig(ptConfig.fromPostgres(connection, node=database))          # all of pg_settings, with the defaults
+suite.addConfig(ptConfig.fromFile("server.yaml", "server", skip=["tokens.*"]))
+suite.addConfig(ptConfig.fromDict({"pool": {"size": 20}}, "server", "Connection pool"))
+for config in stack.configs(suite_with_profiles.nodes):        # ptDockerStack: how Docker runs each container, and the kernel
+    suite.addConfig(config)
+```
+
+- The modes are `SINGLE`, `REPLICATED` (equal instances behind a balancer), `PRIMARY_REPLICA`, `CLUSTER` and `SHARDED`.
+  Each role is in a deployment once, and `uses` tells which roles a component sends its requests to
+- `ptGrowthSuite.describe()` with profiles makes the deployment itself: each container of the profile is a component with one
+  instance, and its name and version come from the `software` of its node. Give it `deployment=` for another one
+- On the page 'Suites', the runs of another deployment are another suite, so their trends are not mixed
+- The readers: `fromPostgres` (pg_settings), `fromMySQL` (the global variables), `fromRedis` (CONFIG GET), `fromFile` (JSON,
+  YAML with PyYAML installed, TOML from Python 3.11, INI and lines like `name = value`), `fromDict`, `fromEnv`, `fromDockerContainer` (image, command, variables,
+  limits, mounts) and `fromKernel` (swappiness, huge pages, the limits of connections and files). Read the running software,
+  and not the file that somebody meant to use
+- Secrets stay on your computer. The value of a setting with a name like `password`, `secret`, `token` or `api_key` is sent
+  as `***`, and so is the password inside of an address or of a text like `user=shop password=...`. `skip` leaves out the
+  settings that differ in every run, a port that Docker has chosen for example. `attach=True` of `fromFile` also sends the
+  whole file, so do not use it for a file with secrets
+- A job has at most 64 configurations, each with at most 5000 settings. Call `addConfig()` when the product runs, before
+  the job is sent for the last time
+
 ### Upload pre-generated files with tests results:
 
 Sometimes you don't want to write a python suite and just grab some files and export results. In this case
