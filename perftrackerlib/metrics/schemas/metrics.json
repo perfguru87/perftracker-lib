@@ -330,6 +330,26 @@
     "description": "Share of the time when some process waited for memory"
   },
   {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_cpu_percent.v1",
+    "group": "docker_host",
+    "code": "cpu_percent",
+    "panel": "Docker host",
+    "series": "CPU used",
+    "unit": "%",
+    "per_request": false,
+    "description": "The used CPU, as a share of all CPUs of the Docker host. It is an average of the whole step"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.docker_host_memory_percent.v1",
+    "group": "docker_host",
+    "code": "memory_percent",
+    "panel": "Docker host",
+    "series": "memory used",
+    "unit": "%",
+    "per_request": false,
+    "description": "The used memory, as a share of all memory of the Docker host. It is the value at the end of the step"
+  },
+  {
     "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.db_commits.v1",
     "group": "db",
     "code": "commits",
@@ -528,5 +548,75 @@
     "unit": "",
     "per_request": false,
     "description": "Checkpoints because the write-ahead log is full: too much is written for max_wal_size"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.load_client_cpu_percent.v1",
+    "group": "load_client",
+    "code": "cpu_percent",
+    "panel": "Load client",
+    "series": "CPU used, % of its limit",
+    "unit": "%",
+    "per_request": false,
+    "description": "The CPU of the load client, as a share of its limit, or of all CPUs if it has none. It is an average of the whole step"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.load_client_throttled_percent.v1",
+    "group": "load_client",
+    "code": "throttled_percent",
+    "panel": "Load client",
+    "series": "time stopped by its CPU limit",
+    "unit": "%",
+    "per_request": false,
+    "description": "Share of the time when the load client was stopped by its CPU limit"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.load_client_memory_percent.v1",
+    "group": "load_client",
+    "code": "memory_percent",
+    "panel": "Load client",
+    "series": "memory used, % of its limit",
+    "unit": "%",
+    "per_request": false,
+    "description": "The highest memory of the load client during the step, as a share of its limit, or of the memory of the Docker host if it has none"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.this_computer_cpu_percent.v1",
+    "group": "this_computer",
+    "code": "cpu_percent",
+    "panel": "This computer",
+    "series": "CPU used",
+    "unit": "%",
+    "per_request": false,
+    "description": "The used CPU, as a share of all CPUs of the computer around the virtual machine of Docker. It is not measured on Linux, see docker_host there"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_server_log_lines.v1",
+    "group": "errors",
+    "code": "server_log_lines",
+    "panel": "Errors",
+    "series": "lines in the logs of the tested system",
+    "unit": "",
+    "per_request": false,
+    "description": "Lines with the level ERROR or worse in the logs of the tested system"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_client_log_lines.v1",
+    "group": "errors",
+    "code": "client_log_lines",
+    "panel": "Errors",
+    "series": "lines in the logs of the load client",
+    "unit": "",
+    "per_request": false,
+    "description": "Lines with the level ERROR or worse in the logs of the load client"
+  },
+  {
+    "id": "gts.pt.perftracker.core.metric.v1~pt.perftracker.metric.errors_failed_containers.v1",
+    "group": "errors",
+    "code": "failed_containers",
+    "panel": "Errors",
+    "series": "containers that stopped or had no memory",
+    "unit": "",
+    "per_request": false,
+    "description": "Containers of the tested system that stopped or had no memory during the step"
   }
 ]

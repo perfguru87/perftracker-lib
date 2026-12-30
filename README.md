@@ -356,6 +356,7 @@ suite.setRunDashboard(dashboard)  # ptGrowthSuite, before run()
 metrics = ptRunMetrics(..., run_dashboard=suite.addDashboard(dashboard))  # or without ptGrowthSuite
 ```
 
+- `connectionsChart()` and `responseTimeChart()` are ready charts for the suites with `ptDockerStack` and k6
 - The user can collapse every row. `ptRow(..., collapsed=True)` is collapsed from the beginning
 - Without `rows`, there is one row with the requests of k6. `rows=[]` is no row
 - The links of the job and of its tests lead to this version. If the server does not take it, they lead to `perf-run`
@@ -425,6 +426,27 @@ sys.exit(suite.run([Insert(), Search()]))
 - **Say how to draw a chart:** `ptStep(..., style=ptStyle(line="dashed"))`, see below.
 
 See `perftrackerlib/growth.py`, and `examples/pt_suite_example_growth.py` that tests SQLite.
+
+### Give the tests of all suites the same names
+
+The tests of a growth suite either add data or only use it, and their load is either the same at every volume or it grows with
+the data. `perftrackerlib/load/kinds.py` has classes for these kinds. They give the names and the attributes to the results, so
+PerfTracker can group the results of all suites in the same way:
+
+```
+from perftrackerlib.load.kinds import ptFiller, ptFixedLoad, ptProbe, ptProgressiveLoad
+
+class Search(ptProbe):                   # ptFiller adds --batch items in a round, and has fill() instead of probe()
+    load = ptFixedLoad()                 # a step for each number of --workers
+    # load = ptProgressiveLoad("tenants")  # or for each of options.load_percents: 5% of all tenants work at the same time
+
+    def probe(self, options, size, load):
+        charts = [self.chart(load, "search by customer", what) for what in ("rate", "latency")]
+        yield ptStep(self.stepName(load, "search by customer"), partial(measure, load.clients, charts), charts)
+```
+
+The results are `Probe, fixed load: search by customer, rate, 8 workers` and so on, with the attributes `operation`, `measure`,
+`workers`, `load` and `role`.
 
 ### Say how the values should grow, to find bad charts
 
@@ -605,22 +627,42 @@ yield ptStep("Get an order, 8 workers", ..., expected="flat", expect=[
 ```
 
 A guard is an expectation about the test itself. If it is disproved, then the results of the step say nothing about the
-tested system, and PerfTracker shows them as not valid:
+tested system, and PerfTracker shows them as not valid.
+
+**A growth suite has these without a word, also without `--metrics-url`,** see `perftrackerlib/guards.py`:
+
+| Column in PerfTracker | It expects of each step |
+|-----------------------|-------------------------|
+| Load client | The container `client` uses less than 80% of its CPU limit and 90% of its memory, and its limit stops it for less than 5% of the time. `perf_clients_01` and so on belong to it |
+| Test env | Less than 90% of the CPUs of the Docker host and of this computer, and less than 95% of the memory of the Docker host, are in use |
+| Noise | The containers of the profile are quiet before the step, see `quiet` of `run()` |
+| Errors | No line with ERROR or worse in the logs of the server (`logs` of `run()`) and of the load client (`addLog()`), and no container that stopped or had no memory (`problems`). PerfTracker 1.0.0-alpha.21 and older show these in "Own checks" |
+
+The suite needs `profiles` and `container_names` for it: the role `client` is the load client, and the others are the tested
+system. To change or to turn off a list, give your own one:
 
 ```python
-suite.run(tests, guards=[
-    ptExpect(container("client").cpu_percent < 20, because="the client has 4 of 16 CPUs, and must not be the limit"),
-])
+from perftrackerlib.guards import COMPUTER, GUARDS
+from perftrackerlib.metrics.names import load_client
+
+suite.run(tests, guards=[g for g in GUARDS if g is not COMPUTER])  # without one of them
+suite.run(tests, guards=GUARDS + [ptExpect(load_client.cpu_percent < 50, because="...")])
+suite.run(tests, guards=[], errors=[], quiet=[])                   # nothing
 ```
 
+`--no-guards` does the same as `guards=[], errors=[]` for one run. The values of the default guards are averages of
+the whole step, and the memory of the client is its highest one. The pressure of the Docker host (PSI) is a bad guard: it is high when a container waits because of its own CPU limit, also if
+most CPUs of the computer are free.
+
 - **The metrics** are `container("server")`, `container("database")`, `container("client")`, `db` (PostgreSQL), `host` and
-  `docker_host`. An editor completes their names. `python3 -m perftrackerlib.metrics` prints them all with their units,
-  and `python3 -m perftrackerlib.metrics cache` the ones about the cache.
+  `docker_host`. The guards have `load_client`, `docker_host`, `this_computer` and `errors`, which need no `--metrics-url`.
+  An editor completes their names. `python3 -m perftrackerlib.metrics` prints them all with their units, and
+  `python3 -m perftrackerlib.metrics cache` the ones about the cache.
 - **The names of Grafana work too:** `ptExpect("Rows read", "scanned", "<", 10, per_request=True, because="...")` has the
   title of a panel and the name of its series in the dashboard of a run.
 - **A mistake stops the suite before its first step:** a name that nobody measures, a share over 100%, or two bounds that
   can't be both true. `ptGrowthSuite.run()` checks it, and tells the line of the suite and the name that you could mean.
-- **The value** is the 95th percentile of the series during the load of the step. A share is in percents: 70 is 70%.
+- **The value** of all other metrics is the 95th percentile of the series during the load of the step. A share is in percents: 70 is 70%.
 - **`.per_request`**, or `per_request=True`, divides the value by the rate of the step, so the bound is for one request. The rate is the
   highest `loops` of the results of the step, divided by its time. Without `loops` it is not measured.
 - **The reason** is the model of the author. When the expectation is disproved, it says what to look at.
@@ -689,6 +731,35 @@ suite.run(tests, problems=ptContainersWatch(["server", "database"]).problems)  #
 
 `docker.resize(suite.profile)` gives the virtual machine of colima the size that all containers need together. It restarts
 Docker with all its containers. See `perftrackerlib/containers.py`.
+
+### Start the tested server and its database for a run
+
+`ptDockerStack` does what every suite with containers needs. The suite has a file for Docker Compose, and a small class:
+
+```
+from perftrackerlib.stack import ptDockerStack
+
+class Stack(ptDockerStack):
+    def __init__(self, profile):
+        super().__init__("my-perf", "my_suite_perf_%s", ["stack/compose.yaml"], ".work", profile, volume="database",
+                         disk_image="postgres:18-alpine")
+
+    def start(self, existing_db, new_db):
+        self.prepare(existing_db, new_db)
+        self.compose("up", "-d")
+        self.waitUntilReady("http://127.0.0.1:%s/readyz" % self.port("server", 8000))
+```
+
+- `prepare()` stops the containers of an earlier run and writes the limits of the profile. If there is a database of an
+  earlier run, it fails, unless it gets `existing_db` (go on with it) or `new_db` (remove it)
+- `waitUntilReady()` ends early if the server has stopped, or if its log says that it can't start: `stuck=["panicked at"]`
+- `saveStepLogs()` gives the logs of one step, for `logs` of `ptGrowthSuite.run()`, and `problems()` the containers that stopped
+  or had no memory
+- `collectMetrics(suite.run_id, database_url)` before `prepare()` starts cAdvisor, node-exporter, postgres-exporter and
+  vmagent with the other containers. They send everything that the dashboards need to the VictoriaMetrics of the PerfTracker
+  on this computer, or of another container with `host`. `scrape` adds the metrics of the server itself. See `perftrackerlib/metrics/collectors.py`
+- Two suites with the same `lock` file can't run at the same time
+- `stop()` removes the containers, and the data of the database stays
 
 ### Upload pre-generated files with tests results:
 

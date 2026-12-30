@@ -25,6 +25,7 @@ __author__ = "perfguru87@gmail.com"
 __copyright__ = "Copyright 2026, The PerfTracker project"
 __license__ = "MIT"
 
+import re
 from dataclasses import dataclass, field
 
 from perftrackerlib.metrics.usage import CONTAINERS, Expressions, charts
@@ -208,6 +209,20 @@ def dashboard_link(title: str, uid: str, **more) -> dict:
             "url": f"/grafana/d/{uid}?var-run=$run&${{comparison:queryparam}}", **more}
 
 
+def connectionsChart(title: str = "Server: open connections", more: dict = None, help: str = "", **chart) -> ptChart:
+    """The TCP connections of the tested server, by the collectors of ptDockerStack. `more` are more series."""
+    total = f"sum(node_sockstat_TCP_inuse{{{RUN}}}) + (sum(node_sockstat_TCP6_inuse{{{RUN}}}) or vector(0))"
+    text = "The TCP connections of the container of the server. The ones to the database are among them"
+    return ptChart(title, {"open TCP connections": total, **(more or {})}, "short", f"{text}. {help}" if help else text,
+                   **chart)
+
+
+def responseTimeChart(title: str = "Client: response time, p95", **chart) -> ptChart:
+    """What the clients of k6 have seen, for each name of a request."""
+    latency = f"histogram_quantile(0.95, sum(last_over_time(k6_http_req_duration_bucket{{{RUN}}}[3s])) by (le, name))"
+    return ptChart(title, {"{{name}}": latency}, "ms", "By the clock of k6, with the time in the network", **chart)
+
+
 def load_row() -> ptRow:
     """The load of k6, for the suites without own rows."""
     requests = f"rate(sum(last_over_time(k6_http_reqs{{{RUN}}}[1d])) by (name)[10s:2s])"
@@ -230,7 +245,7 @@ def _used(e: Expressions, part: str) -> dict:
     cores = f"count(count(node_cpu_seconds_total{{{RUN}}}) by (cpu))"
 
     def limit(resource):
-        node = name.replace("name=~", "node=~", 1)
+        node = re.sub(r'\bname([!=]~)', r'node\1', name)
         labels = f'{RUN},{node},resource="{resource}"'
         return f"max({whole_run('perf_limit', labels)})"
 
@@ -343,7 +358,7 @@ def runDashboard(uid=RUN_DASHBOARD, title="Performance: whole run", rows=None, h
     hide   - the rows of the nodes that this suite does not need, see ROW_TITLES: ['perftracker', 'host']
     links  - more links at the top, in addition to the ones to the results and to PerfTracker:
              {'My product': uid of its dashboard}. None is a link to every dashboard with the tag perf-gear
-    titles - other titles of the rows: {'server': 'Gears server'}
+    titles - other titles of the rows: {'server': 'API server'}
     """
     unknown = (set(hide) | set(titles or {})) - set(ROW_TITLES)
     if unknown:

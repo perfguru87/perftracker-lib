@@ -12,9 +12,12 @@ libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/heartbeat.py", 0),
         ("perftrackerlib/live_results.py", 0),
         ("perftrackerlib/load/k6.py", 0),
+        ("perftrackerlib/load/kinds.py", 0),
         ("perftrackerlib/growth.py", 0),
         ("perftrackerlib/expect.py", 0),
         ("perftrackerlib/containers.py", 0),
+        ("perftrackerlib/guards.py", 0),
+        ("perftrackerlib/stack.py", 0),
         ("perftrackerlib/metrics/victoria.py", 0),
         ("perftrackerlib/metrics/host.py", 0),
         ("perftrackerlib/metrics/usage.py", 0),
@@ -24,6 +27,7 @@ libs = [("perftrackerlib/client.py", 73),
         ("perftrackerlib/metrics/__main__.py", 0),
         ("perftrackerlib/units.py", 0),
         ("perftrackerlib/metrics/dashboards.py", 0),
+        ("perftrackerlib/metrics/collectors.py", 0),
         ("perftrackerlib/helpers/tee.py", 100),
         ("perftrackerlib/helpers/ptshell.py", 50),
         ("perftrackerlib/helpers/decorators.py", 75),
@@ -96,7 +100,8 @@ def test_all():
         test_one("pycodestyle %s \"%s\"" % (csopts, os.path.join(root, lib)))
 
     test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_expect "
-             "test_catalog test_limits test_rules test_containers test_redact" % sys.executable)
+             "test_catalog test_limits test_rules test_containers test_redact test_guards test_kinds "
+             "test_stack" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:

@@ -18,6 +18,7 @@ from perftrackerlib import growth
 from perftrackerlib.client import ptHost, ptJsonEncoder, ptRuntimeException
 from perftrackerlib.containers import ptProfiles
 from perftrackerlib.expect import ptExpect
+from perftrackerlib.guards import CLIENT_CPU, GUARDS, SERVER_LOG
 from perftrackerlib.limits import ptResultLimits
 from perftrackerlib.metrics.names import container, db
 from perftrackerlib.rules import ptScaling
@@ -75,6 +76,17 @@ class GrowthTest(unittest.TestCase):
             if patch.attribute == 'ptRunMetrics':
                 self.metrics = started.return_value
                 self.metrics.sendUsage.return_value = []
+        # Nothing here asks Docker and the kernel
+        for name in ('ptGuardMeter', 'runningContainers'):
+            patch = mock.patch.object(growth, name)
+            started = patch.start()
+            self.addCleanup(patch.stop)
+            if name == 'ptGuardMeter':
+                self.meter = started
+                started.return_value.stop.return_value = {}
+            else:
+                self.running = started
+                started.return_value = []
         # basicConfig() must not print the messages of the suites here
         patch = mock.patch.object(logging, 'basicConfig')
         patch.start()
@@ -213,7 +225,7 @@ class GrowthTest(unittest.TestCase):
         suite = self.suite(target=20)
         guards = [ptExpect('CPU: client', 'user', '=', 0, because='the client must not limit the load')]
         with self.assertLogs(level='WARNING') as logs:
-            self.assertEqual(suite.run([Write(self.log), Search()], guards=guards), 0)
+            self.assertEqual(suite.run([Write(self.log), Search()], guards=guards, errors=[]), 0)
         tests = [test for test in suite.suite.tests if test.group == 'Search']
         self.assertEqual([test.tag for test in tests], ['rate', 'latency', 'count'] * 2)
         rate, latency, count = tests[:3]
@@ -233,10 +245,48 @@ class GrowthTest(unittest.TestCase):
         self.assertIn('"verdict": "disproved"', json.dumps(tests[0], cls=ptJsonEncoder))
 
     def test_no_expectations(self):
-        suite = self.suite()
-        suite.run([Write(self.log), Read()])
-        self.assertTrue(all(test.expectations is None for test in suite.suite.tests))
-        self.assertNotIn('expectations', json.dumps(suite.suite.tests[0], cls=ptJsonEncoder))
+        for args, off in ((['--no-guards'], {}), ([], {'guards': [], 'errors': []})):
+            suite = self.suite(*args)
+            suite.run([Write(self.log), Read()], **off)
+            self.assertTrue(all(test.expectations is None for test in suite.suite.tests))
+            self.assertNotIn('expectations', json.dumps(suite.suite.tests[0], cls=ptJsonEncoder))
+        self.meter.assert_not_called()
+
+    def test_predefined_guards(self):
+        """A suite that says nothing has the guards, the errors in the logs, and the wait for the containers"""
+        profiles = ptProfiles({'profiles': {'small': {
+            'server': {'cpus': 1}, 'db': {'cpus': 1}, 'client': {'cpus': 4}}}})
+        self.running.side_effect = list
+        self.meter.return_value.stop.return_value = {
+            (g.panel, g.series): (95 if g is CLIENT_CPU else 0, '%') for g in GUARDS}
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, 'server.log')
+            with open(log, 'w') as f:
+                f.write('INFO an error is not here\nERROR it is here\n')
+            suite = self.suite(target=10, profiles=profiles, container_names='perf_%s')
+            suite.suite.attachTestLog = mock.Mock()
+            with mock.patch.object(growth, 'ptDockerLoad') as load, mock.patch.object(growth, 'ptQuietWatch') as watch:
+                watch.return_value.wait.return_value = {'quiet': True, 'wait': 0, 'after': ''}
+                self.assertEqual(suite.run([Write(self.log)], logs=lambda *a: [ptLog(log)],
+                                           problems=lambda: ['perf_db was out of memory']), 1)
+        load.assert_called_once_with(['perf_server', 'perf_db'])
+        self.meter.assert_called_once_with('perf_client')
+        found = {e['what']: e for e in suite.suite.tests[0].expectations}
+        self.assertEqual(found[CLIENT_CPU.what]['verdict'], 'disproved')
+        errors = {what: (e['value'], e['guard'], e['verdict']) for what, e in found.items()
+                  if what.startswith('Errors')}
+        self.assertEqual(errors, {
+            SERVER_LOG.what: (1, False, 'disproved'),
+            'Errors: containers that stopped or had no memory': (1, False, 'disproved')})
+        self.assertEqual({e['verdict'] for what, e in found.items() if what not in errors and what != CLIENT_CPU.what},
+                         {'proved'})
+
+    def test_a_suite_without_containers(self):
+        """What nobody can measure is not expected"""
+        suite = self.suite(target=10)
+        suite.run([Write(self.log)])
+        what = {e['what'] for e in suite.suite.tests[0].expectations}
+        self.assertFalse([text for text in what if 'Load client: ' in text or 'tested system' in text], what)
 
     def test_plan(self):
         suite = self.suite()
@@ -440,12 +490,13 @@ class GrowthTest(unittest.TestCase):
         with self.assertLogs(level='WARNING') as warnings:
             self.assertEqual(suite.run([Write(self.log), Read()], logs=mock.Mock(side_effect=OSError('no docker'))), 0)
         self.assertEqual(len(warnings.output), 6)
-        self.assertIn("step 'write 1': the logs are not attached: no docker", warnings.output[0])
+        self.assertIn("step 'write 1': there are no logs: no docker", warnings.output[0])
         # Without a server, or if it stores no files, the suite asks for the logs only once
         suite, logs = self.suite('--target', '20'), mock.Mock(return_value=[ptLog('/server.log')])
         suite.suite.attachTestLog = mock.Mock(return_value=None)
         suite.run([Write(self.log), Read()], logs=logs)
-        self.assertEqual((logs.call_count, suite.suite.attachTestLog.call_count), (1, 1))
+        # They are still read: the errors in them count
+        self.assertEqual((logs.call_count, suite.suite.attachTestLog.call_count), (6, 1))
 
     def test_order_of_charts(self):
         """All charts of a group are together, also if a step gives results of several groups"""
