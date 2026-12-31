@@ -1955,7 +1955,8 @@ def _coverage():
 
     suite.addTest(ptTest("Login time", group="Latency tests", metrics="sec", less_better=True,
                          category="2 parallel users",
-                         scores=[0.3 + sqrt(2) + random.randint(0, 20) / 40.0]))
+                         scores=[0.3 + sqrt(2) + random.randint(0, 20) / 40.0], notes=["The same test again"]))
+    suite.addNote("The numbers are random")
 
     a = suite.addArtifact(uuid1="11111111-3333-11e8-85cb-8c85907924aa")
     a.compression = True
@@ -2005,7 +2006,8 @@ def _coverage():
     loaded = ptSuite(heartbeat=False, save_to_file=os.devnull)
     loaded.initFromJson(json.loads(j))
     assert [type(t) for t in loaded.tests] == [ptTest] * len(json.loads(j)['tests'])
-    assert loaded.getTest("Login time", group="Latency tests", category="2 parallel users").scores
+    login = loaded.getTest("Login time", group="Latency tests", category="2 parallel users")
+    assert login.scores and (loaded.notes, login.notes) == (["The numbers are random"], ["The same test again"])
     assert [(type(n), n.name) for n in loaded.env_nodes[:2]] == [(ptHost, "s1"), (ptHost, "s2")]
     assert [n.name for n in loaded.env_nodes[0].children] == ["vm1", "vm2"]
     assert type(loaded.begin) is datetime.datetime and loaded.begin.tzinfo is None
