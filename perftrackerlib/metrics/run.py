@@ -122,6 +122,7 @@ class ptRunMetrics:
         """
         def limits(node):
             found = {'cpu': node.cpus, 'memory': (node.ram_mb or 0) * 2 ** 20, 'disk_iops': node.disk_iops,
+                     'disk_read_iops': node.disk_read_iops, 'disk_write_iops': node.disk_write_iops,
                      'disk_bps': (node.disk_mbps or 0) * 10 ** 6}
             lines = [self.victoria.line('perf_limit', value, {'node': node.name, 'resource': resource}, self._now())
                      for resource, value in found.items() if value and node.name]

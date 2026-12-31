@@ -250,14 +250,16 @@ def _used(e: Expressions, part: str) -> dict:
         return f"max({whole_run('perf_limit', labels)})"
 
     memory_limit = e.gauge("container_spec_memory_limit_bytes", name)
-    requests = _greater(e.disk_rate("container_fs_reads_total", name), e.disk_rate("container_fs_writes_total", name))
+    # `disk_iops` is one limit for the reads and for the writes. Each of them can also have its own one, or none
+    reads, writes = (f'{e.disk_rate(f"container_fs_{what}s_total", name)} / '
+                     f'({limit(f"disk_{what}_iops")} or {limit("disk_iops")})' for what in ("read", "write"))
     traffic = _greater(e.disk_rate("container_fs_reads_bytes_total", name),
                        e.disk_rate("container_fs_writes_bytes_total", name))
     return {
         "CPU": f'{e.rate("container_cpu_usage_seconds_total", name)} / ({limit("cpu")} or {cores})',
         "memory": f'{e.gauge("container_memory_working_set_bytes", name)} / '
                   f'({limit("memory")} or ({memory_limit} > 0) or {e.gauge("node_memory_MemTotal_bytes")})',
-        "disk requests": f'{requests} / {limit("disk_iops")}',
+        "disk requests": f"{_greater(reads, writes)} or {reads}",
         "disk traffic": f'{traffic} / {limit("disk_bps")}',
     }
 

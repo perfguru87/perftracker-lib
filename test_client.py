@@ -546,6 +546,9 @@ class ClientTest(unittest.TestCase):
         self.assertNotIn('disk_iops', saved_vm['children'][0])  # no limit is not sent
         with self.assertRaisesRegex(AssertionError, 'disk_iops'):
             ptVM('vm2', disk_iops='fast')
+        with self.assertRaisesRegex(AssertionError, 'use disk_iops, or'):
+            ptVM('vm2', disk_iops=100, disk_read_iops=200)
+        self.assertEqual(ptVM('vm2', disk_read_iops=200).disk_read_iops, 200)
         saved.addTest(ptTest('t1', group='g', category='c', scores=[1.5, 2.5], begin=begin, end=end, duration_sec=5))
         saved.addTest(ptTest('t2', group='g', scores=[3], less_better=True, status='FAILED'))
         saved.planTests('t1', ['c', 'd'], group='g')

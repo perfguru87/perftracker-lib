@@ -662,7 +662,7 @@ about the limit, and the product can probably do more. Then the verdict of the t
 
 - The result stays valid, and all other checks use it. It needs PerfTracker 1.0.0-alpha.24: an older server shows such a
   result as not valid
-- The disk has the limits `disk_iops` and `disk_mbps`. Its free part is the share of the time when it had no requests
+- The disk has the limits `disk_iops` (or `disk_read_iops` and `disk_write_iops`) and `disk_mbps`. Its free part is the share of the time when it had no requests
 - On macOS and Windows, the virtual machine of Docker is compared with the computer in the same way
 - A container without a limit is not checked, and the load client has its own guards
 - If the limit is what you want to test, turn it off, or choose another part that may be free:
@@ -757,6 +757,9 @@ with open("limits.json", "w") as file:
 ...                             # docker compose -f compose.yaml -f limits.json up
 suite.run(tests, problems=ptContainersWatch(["server", "database"]).problems)  # finds containers without memory
 ```
+
+`disk_iops` and `disk_mbps` are for the reads and for the writes each. If a disk has different limits for them, use
+`disk_read_iops` and `disk_write_iops` instead of `disk_iops`. An older PerfTracker does not show these two.
 
 `docker.resize(suite.profile)` gives the virtual machine of colima the size that all containers need together. It restarts
 Docker with all its containers. See `perftrackerlib/containers.py`.
