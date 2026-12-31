@@ -77,6 +77,7 @@ class SuiteInfoTest(unittest.TestCase):
     def test_profiles_and_quick(self):
         profiles = ptProfiles({'common': {'client': {'cpus': 4}}, 'external': {'monitoring': {'memory_gb': 2}},
                                'profiles': {'small': {'about': '2 vCPU', 'server': {'cpus': 2, 'disk_iops': 100}},
+                                            'split': {'server': {'disk_read_iops': 500, 'disk_write_iops': 200}},
                                             'unlimited': {'server': {}}}}, default='small')
         suite = ptGrowthSuite('growth', 'rows', 100, 1000, profiles=profiles, quick={'batch': 7}, heartbeat=False,
                               description='Grows')
@@ -88,6 +89,9 @@ class SuiteInfoTest(unittest.TestCase):
         self.assertEqual(info['profiles'], [
             {'name': 'small', 'about': '2 vCPU', 'default': True, 'containers': [
                 {'cpus': 4, 'name': 'client'}, {'cpus': 2, 'disk_iops': 100, 'name': 'server'},
+                {'memory_gb': 2, 'name': 'monitoring', 'external': True}]},
+            {'name': 'split', 'about': '', 'containers': [
+                {'cpus': 4, 'name': 'client'}, {'disk_read_iops': 500, 'disk_write_iops': 200, 'name': 'server'},
                 {'memory_gb': 2, 'name': 'monitoring', 'external': True}]},
             {'name': 'unlimited', 'about': '', 'containers': [
                 {'cpus': 4, 'name': 'client'}, {'name': 'server'},

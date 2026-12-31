@@ -182,6 +182,7 @@ class MetricsTest(unittest.TestCase):
         machine.addNode(ptVM('my_perf_database', virt_type='Docker container', validate=False, cpus=8, ram_mb=2048,
                              disk_iops=12000, disk_mbps=290))
         machine.addNode(ptVM('my_perf_client', virt_type='Docker container', validate=False))
+        machine.addNode(ptVM('my_perf_server', validate=False, disk_read_iops=500, disk_write_iops=200))
         metrics = self.metrics()
         with mock.patch('perftrackerlib.metrics.host.ptHostSampler'):
             metrics.start()
@@ -190,6 +191,7 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(limits, sorted([
             label % ('colima', 'cpu', 16), label % ('colima', 'memory', 32 * 2 ** 30),
             label % ('my_perf_database', 'cpu', 8), label % ('my_perf_database', 'memory', 2 ** 31),
+            label % ('my_perf_server', 'disk_read_iops', 500), label % ('my_perf_server', 'disk_write_iops', 200),
             label % ('my_perf_database', 'disk_iops', 12000), label % ('my_perf_database', 'disk_bps', 290000000)]))
 
     def test_step_and_test(self):

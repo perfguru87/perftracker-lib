@@ -58,33 +58,55 @@ class ptDockerException(Exception):
 
 @dataclass(frozen=True)
 class ptLimits:
-    """The limits of one container, 0 is no limit. The ones of the disk are for the reads and for the writes each"""
+    """
+    The limits of one container, 0 is no limit. The ones of the disk are for the reads and for the writes each.
+    disk_read_iops and disk_write_iops are for a disk that has different ones, None is the same as disk_iops
+    """
 
     cpus: float = 0
     memory_gb: float = 0
     disk_iops: int = 0
     disk_mbps: int = 0  # 10^6 bytes per second
+    disk_read_iops: int = None
+    disk_write_iops: int = None
 
     def __post_init__(self):
         for name, value in asdict(self).items():
+            if value is None and name in ('disk_read_iops', 'disk_write_iops'):
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf:
                 raise ValueError("%s must be a number from 0, not %r" % (name, value))
 
     def __str__(self):
         def text(value):
             return '%g' % value if value else 'unlim'
+        read, write = self.iops
+        iops = text(read) if read == write else '%s read / %s write' % (text(read), text(write))
         return '%s CPU, %s GB RAM, IO: %s iops, %s MB/sec' % (
-            text(self.cpus), text(self.memory_gb), text(self.disk_iops), text(self.disk_mbps))
+            text(self.cpus), text(self.memory_gb), iops, text(self.disk_mbps))
+
+    @property
+    def iops(self):
+        """(the limit of the reads, the limit of the writes), 0 is no limit"""
+        return tuple(self.disk_iops if own is None else own for own in (self.disk_read_iops, self.disk_write_iops))
 
     @property
     def has_disk(self):
-        return bool(self.disk_iops or self.disk_mbps)
+        return bool(any(self.iops) or self.disk_mbps)
+
+    def diskIops(self):
+        """The limits that are set, by their names on the server. An older one knows only disk_iops"""
+        read, write = self.iops
+        found = {'disk_iops': read} if read == write else {'disk_read_iops': read, 'disk_write_iops': write}
+        return {name: value for name, value in found.items() if value}
 
     def override(self, limits):
         """The same limits with some other ones: {'memory_gb': 4}"""
         unknown = set(limits) - {item.name for item in fields(self)}
         if unknown:
             raise ValueError("unknown limits: %s" % ', '.join(sorted(unknown)))
+        if 'disk_iops' in limits:  # it is for both, so the old ones of the reads and of the writes are over
+            limits = {'disk_read_iops': None, 'disk_write_iops': None, **limits}
         return replace(self, **limits)
 
     def composeService(self, disk=None):
@@ -100,8 +122,8 @@ class ptLimits:
                 raise ValueError("the limits of the disk need the disk")
             service['blkio_config'] = {
                 'device_%s_%s' % (direction, unit): [{'path': disk, 'rate': int(rate)}]
-                for unit, rate in (('iops', self.disk_iops), ('bps', self.disk_mbps * 10 ** 6)) if rate
-                for direction in ('read', 'write')}
+                for unit, rates in (('iops', self.iops), ('bps', (self.disk_mbps * 10 ** 6,) * 2))
+                for direction, rate in zip(('read', 'write'), rates) if rate}
         return service
 
 
@@ -143,8 +165,8 @@ class ptProfile:
             whole = limits.cpus == int(limits.cpus)  # the server has only whole CPUs, params have the exact number
             nodes[service] = node.addNode(ptVM(
                 name, virt_type='Docker container', params=str(limits), cpus=int(limits.cpus) if whole else 0,
-                ram_mb=int(limits.memory_gb * 1024), disk_iops=int(limits.disk_iops) or None,
-                disk_mbps=int(limits.disk_mbps) or None))
+                ram_mb=int(limits.memory_gb * 1024), disk_mbps=int(limits.disk_mbps) or None,
+                **{key: int(value) or None for key, value in limits.diskIops().items()}))
         return nodes
 
 

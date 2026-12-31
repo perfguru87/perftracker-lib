@@ -53,7 +53,7 @@ MAX_ABOUT_LEN = 512
 MAX_DESCRIPTION_LEN = 4096
 MAX_URL_LEN = 1024
 
-LIMITS = ('cpus', 'memory_gb', 'disk_iops', 'disk_mbps')
+LIMITS = ('cpus', 'memory_gb', 'disk_mbps')
 
 
 def webAddress(remote):
@@ -136,6 +136,7 @@ class ptSuiteInfo:
             for section, external in ((profile.containers, False), (profile.external, True)):
                 for name, limits in section.items():
                     row = {key: getattr(limits, key) for key in LIMITS if getattr(limits, key)}
+                    row.update(limits.diskIops())
                     row['name'] = name[:MAX_NAME_LEN]
                     if external:
                         row['external'] = True

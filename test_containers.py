@@ -45,6 +45,28 @@ class LimitsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ptLimits(disk_iops=100).composeService()
 
+    def test_reads_and_writes(self):
+        limits = ptLimits(disk_read_iops=500, disk_write_iops=200)
+        self.assertEqual(str(limits), 'unlim CPU, unlim GB RAM, IO: 500 read / 200 write iops, unlim MB/sec')
+        self.assertEqual(limits.composeService('/dev/vdb'), {'blkio_config': {
+            'device_read_iops': [{'path': '/dev/vdb', 'rate': 500}],
+            'device_write_iops': [{'path': '/dev/vdb', 'rate': 200}]}})
+        # One of them is enough, and the other one is disk_iops then
+        self.assertEqual(ptLimits(disk_iops=100, disk_read_iops=0).diskIops(), {'disk_write_iops': 100})
+        self.assertEqual(list(ptLimits(disk_write_iops=200).composeService('/dev/vdb')['blkio_config']),
+                         ['device_write_iops'])
+        # The server gets one number if they are the same: an older one knows only this name
+        self.assertEqual(ptLimits(disk_read_iops=300, disk_write_iops=300).diskIops(), {'disk_iops': 300})
+        self.assertEqual(ptLimits().diskIops(), {})
+        self.assertEqual(limits.override({'disk_iops': 50}).iops, (50, 50))
+        self.assertEqual(ptLimits(disk_iops=100).override({'disk_read_iops': 500}).iops, (500, 100))
+        for value in (-1, '2', True):
+            with self.assertRaises(ValueError):
+                ptLimits(disk_read_iops=value)
+        node = ptProfiles({'profiles': {'p': {'database': {'disk_read_iops': 500, 'disk_write_iops': 200}}}},
+                          default='p')['p'].addNodes(ptHost('h'))['database']
+        self.assertEqual((node.disk_iops, node.disk_read_iops, node.disk_write_iops), (None, 500, 200))
+
 
 class ProfilesTest(unittest.TestCase):
     def test_profiles(self):
