@@ -35,10 +35,11 @@ class RulesTest(unittest.TestCase):
             ptConnections(0)
 
     def test_what_the_server_gets(self):
-        test = ptTest('t', rules=expectedRules(errors_allowed=0), noise={'quiet': False, 'wait': 0, 'after': 'a'})
+        test = ptTest('t', rules=expectedRules(errors_allowed=0),
+                      background_load={'quiet': False, 'wait': 0, 'after': 'a'})
         sent = json.loads(json.dumps(test, cls=ptJsonEncoder))
         self.assertEqual(sent['rules'], {'errors_allowed': 0})
-        self.assertEqual(sent['noise'], {'quiet': False, 'wait': 0, 'after': 'a'})
+        self.assertEqual(sent['background_load'], {'quiet': False, 'wait': 0, 'after': 'a'})
 
 
 class System:
@@ -79,20 +80,20 @@ class QuietTest(unittest.TestCase):
     def test_work_after_a_step(self):
         for load in ((2, 3, 0), (2, 0.05, 50 * MB)):
             with self.subTest(load):
-                noise = System((0, 0.05, MB), load, (7, 0.05, MB)).watch().wait(0, 'a')
-                self.assertEqual((noise['quiet'], noise['wait']), (True, 5.5))
-                self.assertEqual(noise['limit'], {'cpu': 0.25, 'disk': 6 * MB})
-                self.assertEqual(len(noise['samples']), 22)
-                self.assertEqual(noise['samples'][0], [0.25, load[1], load[2]])
+                found = System((0, 0.05, MB), load, (7, 0.05, MB)).watch().wait(0, 'a')
+                self.assertEqual((found['quiet'], found['wait']), (True, 5.5))
+                self.assertEqual(found['limit'], {'cpu': 0.25, 'disk': 6 * MB})
+                self.assertEqual(len(found['samples']), 22)
+                self.assertEqual(found['samples'][0], [0.25, load[1], load[2]])
 
     def test_work_that_begins_in_the_pause(self):
         self.assertEqual(System((0, 0, 0), (3, 2, 0), (5, 0, 0)).watch().wait(2, 'a')['wait'], 3.5)
 
     def test_never_quiet(self):
         with self.assertLogs(level='WARNING') as log:
-            noise = System((0, 0, 0), (2, 1.5, 0)).watch().wait(0, 'a', ptSettle(most=40))
-        self.assertEqual((noise['quiet'], noise['wait'], noise['samples'][-1]), (False, 40, [40, 1.5, 0]))
-        self.assertLessEqual(len(noise['samples']), settle.MAX_SAMPLES)
+            found = System((0, 0, 0), (2, 1.5, 0)).watch().wait(0, 'a', ptSettle(most=40))
+        self.assertEqual((found['quiet'], found['wait'], found['samples'][-1]), (False, 40, [40, 1.5, 0]))
+        self.assertLessEqual(len(found['samples']), settle.MAX_SAMPLES)
         self.assertIn("still busy 40 s after 'a'", log.output[0])
 
     def test_no_docker(self):

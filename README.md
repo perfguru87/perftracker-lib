@@ -473,14 +473,14 @@ suite.addTest(ptTest("Search", category="%d rows" % rows, scores=[latency], metr
   `strict=True` to mark the points on both sides, for example if a much faster search means that it has found nothing. `zero`,
   `below-X` and `above-X` are always checked as they are. It needs PerfTracker 1.0.0-alpha.11, an older server always marks both
   sides.
-- **A few bad points are tolerated.** One slow moment of a long run is noise if the line comes back to the zone. The points out
+- **A few bad points are tolerated.** One slow moment of a long run is an accident if the line comes back to the zone. The points out
   of the zone are a problem only if one of these is true:
 
   | Problem | Why |
   |---------|-----|
   | They are 5% of the results of the line or more. `tolerance=10` changes this part, in percents | Too many to be an accident |
   | The 3 last results are out | The line does not come back |
-  | One of them is 3 times worse than expected, or more | Too bad to be noise. A result with errors is reported as an error instead |
+  | One of them is 3 times worse than expected, or more | Too bad to be an accident. A result with errors is reported as an error instead |
 
   The last result alone is fine, the next one can be in the zone again. A point that is just out of the zone, by a tenth of the
   threshold or less, is not counted, unless there are 3 or more points out in a row: a small change that stays is real. With 20
@@ -636,7 +636,7 @@ tested system, and PerfTracker shows them as not valid.
 | Load client | The container `client` uses less than 80% of its CPU limit and 90% of its memory, and its limit stops it for less than 5% of the time. `perf_clients_01` and so on belong to it |
 | Test env | Less than 90% of the CPUs of the Docker host and of this computer, and less than 95% of the memory of the Docker host, are in use |
 | Test env, only unsure | No container of the tested system is above 80% of its CPU, memory or disk limit while more than 40% of the same resource is free in the Docker host. See below |
-| Noise | The containers of the profile are quiet before the step, see `quiet` of `run()` |
+| Background load | The containers of the profile are quiet before the step, see `quiet` of `run()` |
 | Errors | No line with ERROR or worse in the logs of the server (`logs` of `run()`) and of the load client (`addLog()`), and no container that stopped or had no memory (`problems`). PerfTracker 1.0.0-alpha.21 and older show these in "Own checks" |
 
 The suite needs `profiles` and `container_names` for it: the role `client` is the load client, and the others are the tested
