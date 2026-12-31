@@ -126,7 +126,7 @@ class ptQuietWatch:
 
         watch = ptQuietWatch(ptDockerLoad(["perf_server", "perf_database"]))
         watch.start()                    # before the first step, when nothing runs
-        noise = watch.wait(0, "Create")  # after the step "Create", for `noise` of the next tests
+        background_load = watch.wait(0, "Create")  # after the step "Create", for `background_load` of the next tests
     """
 
     def __init__(self, load, clock=time.monotonic, sleep=time.sleep):
@@ -204,9 +204,9 @@ class ptQuietWatch:
                 waited, after, samples[-1][1], samples[-1][2] / MB))
         elif is_notable:
             logging.info("waited %.1f s for the work after '%s'" % (waited, after))
-        noise = {'quiet': is_quiet, 'wait': waited, 'after': after}
+        found = {'quiet': is_quiet, 'wait': waited, 'after': after}
         if is_notable:
             step = -(-len(samples) // MAX_SAMPLES)
-            noise['limit'] = {'cpu': round(limit[0], 3), 'disk': round(limit[1])}
-            noise['samples'] = samples[::-1][::step][::-1]  # the last one is always there
-        return noise
+            found['limit'] = {'cpu': round(limit[0], 3), 'disk': round(limit[1])}
+            found['samples'] = samples[::-1][::step][::-1]  # the last one is always there
+        return found

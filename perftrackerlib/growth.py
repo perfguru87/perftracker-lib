@@ -767,7 +767,7 @@ class ptGrowthSuite:
         self.suite.setCurrentTest(**(self._current or {'tag': None}))
 
     def _wait(self, pause):
-        """Returns what is known about the noise, for the tests of the next step"""
+        """Returns what is known about the background load, for the tests of the next step"""
         if not self._quiet:
             time.sleep(pause)
             return None
@@ -777,7 +777,7 @@ class ptGrowthSuite:
 
     def _runStep(self, step, size):
         # The tested system finishes its background work, and the steps are easy to tell apart in Grafana
-        noise = self._wait(self.options.pause if step.pause is None else step.pause)
+        background_load = self._wait(self.options.pause if step.pause is None else step.pause)
         self._current = {'tag': step.name, 'group': step.charts[0][0] if step.charts else None,
                          'category': step.x or self._category(size), 'description': step.description}
         self._reportCurrent()
@@ -809,7 +809,7 @@ class ptGrowthSuite:
         tests = []
         for result in results:
             result.errors += len(problems)
-            tests.append(self._addResult(step, result, size, begin, end, noise))
+            tests.append(self._addResult(step, result, size, begin, end, background_load))
         logs, errors = self._logsOfStep(step, begin, end)
         self._attachLogs(step, tests, logs)
         if self.suite._uploaded:  # the first round can take long, and people look at it already
@@ -854,7 +854,7 @@ class ptGrowthSuite:
             moment = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc)
         return moment.astimezone()
 
-    def _addResult(self, step, result, size, begin, end, noise=None):
+    def _addResult(self, step, result, size, begin, end, background_load=None):
         self.failed += bool(result.errors)
         expected, threshold, strict, tolerance = step.growthOf(result)
         logging.info("  %-52s %10.1f %-13s%s" % (result.tag, result.score, result.metrics,
@@ -870,7 +870,8 @@ class ptGrowthSuite:
             description=result.description, cmdline=result.cmdline, expected=expected, threshold=threshold,
             strict=strict, style=style, speedup=speedup, tolerance=tolerance,
             limit=result.limit if limit is None else limit,
-            expectations=pt_expect.judge(step.expect, self._guards), rules=step.rulesOf(result), noise=noise)
+            expectations=pt_expect.judge(step.expect, self._guards), rules=step.rulesOf(result),
+            background_load=background_load)
         test._code = None  # it is here, and not in the suite
         rank = self._ranks.get((result.group, result.tag))
         if not self._points.get(rank):  # the first point of the chart

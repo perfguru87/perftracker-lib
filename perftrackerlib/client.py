@@ -501,7 +501,7 @@ class ptTest:
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
                  begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
                  threshold=None, strict=False, style=None, speedup=None, tolerance=None, expectations=None,
-                 limit=None, rules=None, noise=None):
+                 limit=None, rules=None, background_load=None):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -566,7 +566,7 @@ class ptTest:
                       many connections it holds, how many errors are allowed. The answer of
                       perftrackerlib.rules.expectedRules(). It needs PerfTracker 1.0.0-alpha.21, an older server
                       ignores it
-        noise       - if the tested system was quiet before the test, the answer of
+        background_load - if the tested system was quiet before the test, the answer of
                       perftrackerlib.settle.ptQuietWatch.wait(). ptGrowthSuite sets it. The same servers know it
 
         seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
@@ -598,7 +598,7 @@ class ptTest:
         self.speedup = expectedSpeedup(speedup)
         self.expectations = checkExpectations(expectations)
         self.rules = rules
-        self.noise = noise
+        self.background_load = background_load
         checkStyle(style)
         # A dict: ptJsonEncoder skips False and 0 of an object
         self.style = style.fields() or None if style else None

@@ -139,7 +139,7 @@ class GrowthTest(unittest.TestCase):
                          ['start', 'stop'])
         self.assertEqual(self.metrics.sendUsage.call_count, 3)
 
-    def test_rules_and_noise(self):
+    def test_rules_and_background_load(self):
         class Search:
             def grows(self, options):
                 return 0
@@ -165,12 +165,12 @@ class GrowthTest(unittest.TestCase):
         scaling = {'until': 8, 'efficiency': 0.5}
         self.assertEqual(rate.rules, {'slower': {'20': 60}, 'scaling': scaling, 'because': {'slower': 'why'}})
         self.assertEqual((latency.rules, count.rules), ({'scaling': scaling}, None))
-        self.assertEqual((rate.noise['after'], latency.noise['after'], count.noise['after']),
+        self.assertEqual(tuple(test.background_load['after'] for test in (rate, latency, count)),
                          ('write 2', 'write 2', 'search'))
         # Without the names of the containers there is only the pause
         suite = self.suite('--pause', '0', target=20)
         suite.run([Write(self.log)])
-        self.assertEqual({test.noise for test in suite.suite.tests}, {None})
+        self.assertEqual({test.background_load for test in suite.suite.tests}, {None})
 
     def test_wrong_rules_stop_the_plan(self):
         class Search(Read):
