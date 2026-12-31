@@ -70,6 +70,8 @@ LOG_TTL_DAYS = 90
 DASHBOARD_UID_RE = re.compile(r'[A-Za-z0-9_-]{1,40}')
 MAX_VOLUME_VALUES = 32  # of setVolume(), the server takes no more
 MAX_DASHBOARDS = 20
+MAX_NOTES = 20  # of a job, and of each test
+MAX_NOTE_LEN = 10000
 
 # (connect, read) timeouts in seconds: a server that doesn't answer must not hang the suite forever
 PT_SERVER_TIMEOUT_SEC = (10, 300)
@@ -493,6 +495,16 @@ def checkStyle(style):
            "style must be a ptStyle, like ptStyle(line='dashed'): %r" % (style,))
 
 
+def _addNote(notes, text):
+    """Adds the note to the list, if it is not there yet"""
+    _check(isinstance(text, str) and text.strip(), "a note must be a text: %r" % (text,))
+    text = text.strip()
+    _check(len(text) <= MAX_NOTE_LEN, "a note can have up to %d characters" % MAX_NOTE_LEN)
+    if text not in notes:
+        _check(len(notes) < MAX_NOTES, "a job or a test can have up to %d notes" % MAX_NOTES)
+        notes.append(text)
+
+
 class ptTest:
     _cut_texts = ('cmdline', 'description')  # ptJsonEncoder cuts them to MAX_TEXT_LEN
 
@@ -501,7 +513,7 @@ class ptTest:
                  links=None, attribs=None, less_better=False, errors=None, warnings=None,
                  begin=None, end=None, duration_sec=0, status='SUCCESS', validate=True, expected=None,
                  threshold=None, strict=False, style=None, speedup=None, tolerance=None, expectations=None,
-                 limit=None, rules=None, background_load=None):
+                 limit=None, rules=None, background_load=None, notes=None):
         """
         tag         - keyword used to match tests results in different suites: hdd sequential read
         group       - test group: memory, disk, cpu, ...)
@@ -569,6 +581,9 @@ class ptTest:
         background_load - if the tested system was quiet before the test, the answer of
                       perftrackerlib.settle.ptQuietWatch.wait(). ptGrowthSuite sets it. The same servers know it
 
+        notes       - what a reader of this result should know, a list of texts in Markdown: ['the cache was cold'].
+                      See addNote()
+
         seq_num is the number of the test in the job, ptSuite.addTest() sets it. The server shows the charts of a job
         in the order of the numbers of their first tests. To choose another order, set it before addTest()
         """
@@ -599,6 +614,9 @@ class ptTest:
         self.expectations = checkExpectations(expectations)
         self.rules = rules
         self.background_load = background_load
+        self.notes = []
+        for note in [notes] if isinstance(notes, str) else notes or []:
+            self.addNote(note)
         checkStyle(style)
         # A dict: ptJsonEncoder skips False and 0 of an object
         self.style = style.fields() or None if style else None
@@ -691,6 +709,13 @@ class ptTest:
             self.end = datetime.datetime.now()
 
         return status, out, err
+
+    def addNote(self, text):
+        """
+        Leaves a note about this result on its page, Markdown: test.addNote("The cache was cold, see `warmup.log`").
+        Call it before ptSuite.addTest(). It needs a server since 1.0.0-alpha.25, an older one ignores it.
+        """
+        _addNote(self.notes, text)
 
     def add_score(self, score):
         if isinstance(score, list):
@@ -1053,6 +1078,7 @@ class ptSuite:
         self._key2test = {}
         self.planned_tests = []  # from planTests()
         self.dashboards = []  # the uids from addDashboard()
+        self.notes = []  # from addNote()
 
         self.pt_server = ptServer(pt_server_url)
         self._save_to_file = save_to_file
@@ -1337,6 +1363,14 @@ class ptSuite:
         """
         self.links[str(name)] = str(url)
 
+    def addNote(self, text):
+        """
+        Leaves a note about this run on the page of the job, Markdown. upload() sends it. The notes of people stay when
+        the suite uploads the job again, and the ones of the suite are replaced. For a note about one result see
+        ptTest.addNote(). It needs a server since 1.0.0-alpha.25, an older one ignores it.
+        """
+        _addNote(self.notes, text)
+
     def addDashboard(self, dashboard):
         """
         Sends a dashboard of Grafana to the server, which puts it into its Grafana, and links the job to it. So the
@@ -1424,6 +1458,8 @@ class ptSuite:
             else:
                 added_test.deviations = []
             added_test.add_score(test.scores)
+            for note in test.notes:
+                added_test.addNote(note)
         else:
             raise ptRuntimeException("ptTest with received tag, group, category already exists, but other "
                                      "attributes differs")

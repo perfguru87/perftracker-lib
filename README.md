@@ -113,6 +113,20 @@ The suite decides what to send, up to 32 numbers or short texts, and measures it
 the latest values. `ptGrowthSuite` knows when to measure: `suite.run(tests, volume=get_volume)` calls the function after each of
 the first 10 steps, then about once a minute.
 
+### Notes
+
+A suite can leave notes for the people and the AI models that read its results, in Markdown:
+
+```python
+suite.addNote("The database was restored from the backup of Monday")
+test = ptTest("Read, latency", category="1000 rows", scores=[12.5])
+test.addNote("The cache was cold")
+suite.addTest(test)
+```
+
+PerfTracker shows them on the page of the job and of the test, next to the notes of people. The next upload of the same job
+replaces only the notes of the suite. It needs PerfTracker 1.0.0-alpha.25 or newer, an older server ignores them.
+
 ### Live results
 
 The library sends every result to the server in about a second after `suite.addTest()`, so there is no need to call
