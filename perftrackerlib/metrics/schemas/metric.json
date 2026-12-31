@@ -1,5 +1,5 @@
 {
-  "$id": "gts://gts.pt.perftracker.core.metric.v1~",
+  "$id": "gts://gts.pt.perftracker.core.metric.v0~",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Metric",
   "description": "What a suite can expect from the load of the tested system during a test. It is a series of the dashboard of a run, or a value of the guards",

@@ -22,7 +22,7 @@ except ImportError:
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SCHEMAS = os.path.join(ROOT, 'perftrackerlib', 'metrics', 'schemas')
-TYPE = 'gts.pt.perftracker.core.metric.v1~'
+TYPE = 'gts.pt.perftracker.core.metric.v0~'
 PARTS = usage.CONTAINERS
 
 
@@ -38,7 +38,7 @@ class CatalogTest(unittest.TestCase):
     def test_ids(self):
         self.assertEqual(len({m['id'] for m in self.catalog}), len(self.catalog))
         for m in self.catalog:
-            self.assertEqual(m['id'], '%spt.perftracker.metric.%s_%s.v1' % (TYPE, m['group'], m['code']))
+            self.assertEqual(m['id'], '%spt.perftracker.metric.%s_%s.v0' % (TYPE, m['group'], m['code']))
 
     @unittest.skipIf(GtsOps is None, "there is no gts-python, see .github/workflows/tests.yml")
     def test_gts(self):
@@ -50,7 +50,7 @@ class CatalogTest(unittest.TestCase):
             self.assertTrue(ops.add_entity(m).ok, m['id'])
             done = ops.validate_instance(m['id'])
             self.assertTrue(done.ok, '%s: %s' % (m['id'], done.error))
-        wrong = {**self.catalog[0], 'id': TYPE + 'pt.perftracker.metric.wrong.v1', 'unit': 'apples'}
+        wrong = {**self.catalog[0], 'id': TYPE + 'pt.perftracker.metric.wrong.v0', 'unit': 'apples'}
         ops.add_entity(wrong)
         self.assertFalse(ops.validate_instance(wrong['id']).ok)
 
