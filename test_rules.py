@@ -19,12 +19,15 @@ class RulesTest(unittest.TestCase):
             {'slower': {'500000': 60, '1000000': 130}, 'scaling': {'until': 8, 'efficiency': 0.5},
              'connections': {'hold': 50000}, 'errors_allowed': 0, 'dimension': 'data',
              'because': {'slower': "why", 'errors_allowed': "why", 'scaling': "3 queries"}})
+        self.assertEqual(expectedRules(variation=15, because="small numbers"),
+                         {'variation': 15, 'because': {'variation': "small numbers"}})
         self.assertIsNone(expectedRules())
         self.assertIsNone(expectedRules(because="nothing is expected"))
 
     def test_mistakes(self):
         for wrong in ({'slower': {}}, {'slower': {0: 5}}, {'slower': {'500000': 5}}, {'slower': 5}, {'slower': {5: -1}},
                       {'scaling': 8}, {'connections': 5}, {'errors_allowed': 101}, {'errors_allowed': True},
+                      {'variation': 0}, {'variation': 1001}, {'variation': '15'}, {'variation': True},
                       {'dimension': 'tenants'}, {'because': None}):
             with self.subTest(wrong), self.assertRaises(ValueError):
                 expectedRules(**wrong)

@@ -139,6 +139,8 @@ class ptResult:
     # How much slower it may be with more data, in %, instead of the one of ptStep: {500000: 60}. {} is for a
     # result that ptStep(slower=...) is not about
     slower: Optional[dict] = None
+    # How much it may jump, in %, instead of the one of ptStep
+    variation: Optional[float] = None
     # Where the suite has made it. PerfTracker shows this code
     code: Any = field(default=None, repr=False, compare=False)
 
@@ -190,10 +192,13 @@ class ptStep:
     connections: Optional[ptConnections] = None
     # The part of the requests that may fail, in %. By default 0.01, and 0 is for a test where no error is allowed
     errors_allowed: Optional[float] = None
+    # How far a typical result may be from the trend of its line, in %. The growth itself does not count, `slower` is
+    # about it. Without this number PerfTracker has a warning from 20%, and with it more than that is a fail
+    variation: Optional[float] = None
     # What grows along the X axis if its unit does not tell it: 'data', 'workers' or 'connections'. For example, more
     # shops in the database are more connections if each of them is connected
     dimension: Optional[str] = None
-    # The reason of `slower` and `errors_allowed`, PerfTracker shows it next to them
+    # The reason of `slower`, `errors_allowed` and `variation`, PerfTracker shows it next to them
     because: str = ""
     # How long the system may work after this step: ptSettle(most=120) if it builds an index in the background
     settle: Optional[ptSettle] = None
@@ -208,7 +213,7 @@ class ptStep:
         found = {'test': [self.code]}
         if result is not None:
             found['test'].append(result.code)
-        for name in ('expected', 'slower', 'speedup', 'limit', 'errors_allowed'):
+        for name in ('expected', 'slower', 'speedup', 'limit', 'errors_allowed', 'variation'):
             own = getattr(result, name, None)
             if own is not None:
                 found[name] = [result.code]
@@ -224,8 +229,9 @@ class ptStep:
     def rulesOf(self, result=None):
         """What the suite expects from a result of this step, for the server"""
         slower = self.slower if result is None or result.slower is None else result.slower
+        variation = self.variation if result is None or result.variation is None else result.variation
         return expectedRules(slower or None, self.scaling, self.connections, self.errors_allowed, self.dimension,
-                             self.because)
+                             self.because, variation)
 
     def growthOf(self, result):
         """(expected, threshold, strict, tolerance) of a result of this step"""

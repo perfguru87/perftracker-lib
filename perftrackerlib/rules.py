@@ -7,6 +7,7 @@ What a suite expects from the results of a test in numbers:
            slower={500000: 60, 1000000: 130},           # with 500,000 orders a request may be 60% slower than with 0
            scaling=ptScaling(until=8, efficiency=0.5),  # up to 8 workers, each one gives a half of a single one or more
            errors_allowed=0,                            # in % of the requests, 0.01 by default
+           variation=15,                                # in %: how far a typical result may be from the trend
            because="the page has 50 rows, only the index gets deeper")
     ptStep("Connect a shop", run, charts,
            connections=ptConnections(hold=50000, because="2 GB / 40 KB"), dimension='connections')
@@ -79,7 +80,8 @@ class ptConnections:
         _reason(self.because)
 
 
-def expectedRules(slower=None, scaling=None, connections=None, errors_allowed=None, dimension=None, because=""):
+def expectedRules(slower=None, scaling=None, connections=None, errors_allowed=None, dimension=None, because="",
+                  variation=None):
     """Checks the arguments, and returns them as the server needs them, see `rules` of ptTest. None if there are none"""
     _reason(because)
     rules, reasons = {}, {}
@@ -94,8 +96,12 @@ def expectedRules(slower=None, scaling=None, connections=None, errors_allowed=No
         _check(_number(errors_allowed, 0, 100), "errors_allowed must be a number of percents from 0 to 100",
                errors_allowed)
         rules['errors_allowed'] = errors_allowed
+    if variation is not None:
+        _check(_number(variation, 0, 1000) and variation > 0,
+               "variation must be a number of percents, more than 0 and up to 1000", variation)
+        rules['variation'] = variation
     if because:
-        reasons = {name: because for name in ('slower', 'errors_allowed') if name in rules}
+        reasons = {name: because for name in ('slower', 'errors_allowed', 'variation') if name in rules}
     if scaling is not None:
         _check(isinstance(scaling, ptScaling), "scaling must be a ptScaling, like ptScaling(until=8, efficiency=0.5)",
                scaling)
