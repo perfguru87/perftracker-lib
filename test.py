@@ -104,7 +104,7 @@ def test_all():
 
     test_one("\"%s\" -m unittest test_heartbeat test_client test_k6 test_metrics test_growth test_expect "
              "test_catalog test_limits test_rules test_containers test_redact test_guards test_kinds "
-             "test_stack test_deployment test_configs test_suite_info test_starved" % sys.executable)
+             "test_stack test_deployment test_configs test_suite_info test_starved test_notes" % sys.executable)
 
     for lib, coverage_target in libs:
         if coverage_target:
