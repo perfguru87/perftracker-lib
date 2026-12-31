@@ -146,12 +146,13 @@ class GrowthTest(unittest.TestCase):
 
             def steps(self, options, size):
                 yield ptStep('search', self.measure, [('Search', 'rate'), ('Search', 'latency')], slower={20: 60},
-                             scaling=ptScaling(8, 0.5), because='why', settle=ptSettle(most=100))
+                             scaling=ptScaling(8, 0.5), variation=15, because='why',
+                             settle=ptSettle(most=100))
                 yield ptStep('count', lambda: [ptResult('Search', 'count', 1, 'ms')], [('Search', 'count')], pause=1)
 
             def measure(self):
                 yield ptResult('Search', 'rate', 50, 'rows/sec')
-                yield ptResult('Search', 'latency', 7, 'ms', slower={})
+                yield ptResult('Search', 'latency', 7, 'ms', slower={}, variation=30)
 
         suite = self.suite('--pause', '0', '--settle', '7', target=20)
         with mock.patch.object(growth, 'ptDockerLoad') as load, mock.patch.object(growth, 'ptQuietWatch') as watch:
@@ -163,8 +164,10 @@ class GrowthTest(unittest.TestCase):
             (0, '', 7), (0, 'write 1', 7), (0, 'write 2', 7), (1, 'search', 100), (0, 'count', 7)])
         rate, latency, count = [test for test in suite.suite.tests if test.group == 'Search'][:3]
         scaling = {'until': 8, 'efficiency': 0.5}
-        self.assertEqual(rate.rules, {'slower': {'20': 60}, 'scaling': scaling, 'because': {'slower': 'why'}})
-        self.assertEqual((latency.rules, count.rules), ({'scaling': scaling}, None))
+        self.assertEqual(rate.rules, {'slower': {'20': 60}, 'scaling': scaling, 'variation': 15,
+                                      'because': {'slower': 'why', 'variation': 'why'}})
+        self.assertEqual(latency.rules, {'scaling': scaling, 'variation': 30, 'because': {'variation': 'why'}})
+        self.assertIsNone(count.rules)
         self.assertEqual(tuple(test.background_load['after'] for test in (rate, latency, count)),
                          ('write 2', 'write 2', 'search'))
         # Without the names of the containers there is only the pause

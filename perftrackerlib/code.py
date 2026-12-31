@@ -67,6 +67,7 @@ ARGUMENTS = {
     'expected': ('expected', 'threshold', 'strict', 'tolerance'),
     'slower': ('slower', 'because'),
     'errors_allowed': ('errors_allowed', 'because'),
+    'variation': ('variation', 'because'),
     'speedup': ('speedup',),
     'limit': ('limit',),
     'scaling': ('scaling',),

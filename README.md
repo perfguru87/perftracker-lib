@@ -570,6 +570,10 @@ ptStep("Connect a shop", ..., dimension="connections",
   workers or more. The test must also run with one worker.
 - **`connections`:** so many connections must be open without a failed one.
 - **`errors_allowed`:** the part of the requests that may fail, in %. By default 0.01.
+- **`variation`:** how far a typical result may be from the trend of its line, in %, for example 15. It is not about the growth: a
+  test that only gets slower with more data has no variation, and `slower` is about it. Without this number PerfTracker checks each
+  rate and latency by itself: up to 10% is fine, and more than 20% is a warning. With it, more than that is a fail. `ptResult` can
+  have its own one. It needs a PerfTracker that has the check `Variation`: an older server refuses the job.
 - **`dimension`** says what grows along the X axis, if its unit does not: `data`, `workers` or `connections`.
 - Take the numbers from a requirement or from a model of your product. With the numbers of the last run, a test only says
   that nothing has changed.
